@@ -15,22 +15,25 @@ built on Fedora bootc 45. Everything else is a decision or still needs testing.
 | tuigreet | 4 MB | Text only, needs a keyboard |
 | GDM, cut down | about 97 MB with `ibus` | Large, and needs packages removed by force |
 | Noctalia Greeter | about 6 MB | No on-screen keyboard |
-| **adamite-greeter** | **about 1.5 MB (estimate)** | Has to be written |
+| phrog | 414 MiB (normal install) | Deprecated |
+| **adamite-greeter** | **about 5 MiB for phoc and Stevia (checked), plus the greeter** | Has to be written |
 
 The main target without a keyboard is the 2023 ASUS ROG Ally. It must also work on an ordinary
-laptop with a keyboard, including one with NVIDIA graphics.
+laptop with a keyboard, including one with NVIDIA graphics. Screens range from 7-inch 1080p
+touchscreens to 27-inch 4K monitors, all 16:9.
 
 ## Decisions
 
 - **greetd** starts sessions and talks to PAM. The greeter never runs as root and never checks a
   password itself.
-- **Python with GTK 4 and libadwaita.** The image already has all three, so they add nothing
-  (checked: GTK 4.24.2, libadwaita 1.10.0, python3-gobject-base 3.58.1). Reconsider Rust only if
-  startup is measurably too slow on the Ally.
-- **Cage** shows the window full screen (checked: 0.3.1 is in Fedora 45).
+- **Rust with GTK 4 and libadwaita**, through the gtk4-rs bindings. The image already has both
+  libraries (checked: GTK 4.24.2, libadwaita 1.10.0), so only the compiled greeter adds size.
+- **phoc** is the compositor (checked: 0.57.0 is in Fedora 45). Cage, labwc and GNOME Kiosk were
+  ruled out because Stevia can't show its keyboard on them. See "phoc and Stevia" below.
 - **No Qt.** Adamite's experimental image fails to build if a Qt package gets in.
-- **The touch keyboard is part of the window.** It only types into the greeter's own fields, so
-  neither `ibus` nor a separate keyboard app is needed.
+- **Stevia is the touch keyboard for now** (checked: 0.57.0 is in Fedora 45), until there's a better
+  alternative. It's a separate program, so keep the greeter independent of it: use normal GTK text
+  fields, and keep anything specific to Stevia in one place. `ibus` isn't needed.
 - **No dependencies beyond these** without a reason written down here.
 
 ## First version
@@ -42,15 +45,16 @@ laptop with a keyboard, including one with NVIDIA graphics.
 3. **Sessions:** read `/usr/share/wayland-sessions/*.desktop`. Skip entries with `Hidden=true` or
    `NoDisplay=true`, or whose `TryExec` is missing. Remember the last choice for each user.
    Hyprland is the default.
-4. **Touch keyboard:** letters, shift, digits and symbols, backspace and Enter. It must be able to
-   type every printable ASCII character, with keys big enough for a 7-inch 1080p screen. It opens
-   when a field is tapped, and can be opened and closed by hand.
+4. **Touch keyboard:** provided by Stevia. It opens when a field is tapped, and can be opened and
+   closed by hand. It must be able to type every printable ASCII character, with keys big enough for
+   a 7-inch 1080p screen. The window must stay usable in the space left above it.
 5. **Power:** restart and shut down, with a confirmation. No extra rights beyond what logind and
    polkit already give the greeter's user.
 6. **Messages:** show what PAM sends, including wrong password, expired password and locked account.
    After a failure, clear the password and let the user try again.
 7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape.
-8. **Look:** dark, with Adamite's turquoise. Readable at 1080p on 7 inches and on a 4K monitor.
+8. **Look:** dark, with Adamite's turquoise. Readable and touch-friendly at every size from a 7-inch
+   1080p screen to a 27-inch 4K monitor.
 
 ### Should have
 
@@ -66,6 +70,26 @@ laptop with a keyboard, including one with NVIDIA graphics.
 ### Left out on purpose
 
 Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic login.
+
+## phoc and Stevia
+
+Tested on 2026-12-13 with a GTK 4 password field on a simulated 1080p screen at scale 2, in a container:
+
+- Under phoc, the keyboard opens by itself when the field has focus (checked).
+- Under labwc, Stevia runs but its keyboard never appears (checked). labwc doesn't offer phoc's own
+  `zphoc_device_state_v1` protocol, which is the likely reason.
+- **Maximize the window, don't make it full screen.** A maximized window shrinks to make room for the
+  keyboard. A full-screen one doesn't, so the keyboard covers its lower part (checked).
+- **Install `mutter-common` as well** (35 KB). phoc crashes without its settings schema, and Fedora's
+  package doesn't pull it in (checked).
+- Stevia needs a session D-Bus. It can be opened and closed through `sm.puri.OSK0` on that bus.
+- The test turned on `screen-keyboard-enabled` in `org.gnome.desktop.a11y.applications`. Whether
+  Stevia needs that hasn't been checked.
+- Stevia's US layout contains every printable ASCII character (checked in its layout file).
+- phoc picks the scale from the screen size unless `phoc.ini` sets one (from its manual).
+
+Not tested yet: typing on the keyboard, real touch input, real graphics hardware, and running under
+greetd.
 
 ## Talking to greetd
 
@@ -105,6 +129,10 @@ Sessions in the image today (checked):
 - Run as the unprivileged `greetd` user. Ship no setuid file, polkit rule or root helper.
 - Never log, save or print a password or a PAM response, including in debug mode and crash reports.
 - Clear the password field as soon as it's sent.
+- Passwords pass through Stevia, which is a separate process. Turn off its word completion, and never
+  start it with debug logging.
+- Nobody may reach a terminal, another program or phoc's window shortcuts from the login screen.
+  Switching to a text login is the only exception. Run phoc with `--no-xwayland`.
 - Treat usernames, session files and the saved state as untrusted. A damaged state file must mean
   default settings, not a crash.
 - Write the state file atomically, readable only by the `greetd` user.
@@ -117,8 +145,10 @@ Sessions in the image today (checked):
 - The image empties `/var` as its last build step, so the state folder needs a `tmpfiles.d` entry.
   tuigreet used `d /var/lib/greetd 0750 greetd greetd -`.
 - greetd's configuration is `/etc/greetd/config.toml`. The command will be roughly
-  `cage -s -- adamite-greeter`, as user `greetd` on virtual terminal 1. `-s` lets the user switch to
-  a text login.
+  `phoc --no-xwayland -C <phoc.ini> -E <launcher>`, as user `greetd` on virtual terminal 1. The
+  launcher starts Stevia, then the greeter, and ends when the greeter does. phoc exits along with the
+  program given to `-E` (checked).
+- Switching to a text login with Ctrl+Alt+F2 has to be tested under phoc.
 - `/etc/pam.d/greetd` on Fedora already calls `pam_oo7`, which unlocks the keyring with the login
   password (checked). greetd with tuigreet worked in the VM with the keyring, SELinux and all three
   desktops.
@@ -155,7 +185,9 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
    - log in to Hyprland, labwc and Niri
    - the last user and session are remembered after a restart
    - the keyring is unlocked after login
-   - log in using only a simulated touchscreen
+   - log in using only a simulated touchscreen, with a password that has capitals, digits and symbols
+   - if Stevia crashes or doesn't start, a physical keyboard still works
+   - no shortcut opens a terminal or another program, and switching to a text login works
    - a wrong password, then the right one
    - no failed services and no new SELinux denials
    - if the greeter crashes, there's still a way to log in
@@ -166,11 +198,12 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
 
 - **Recovery without a keyboard:** greetd can restart the greeter, and a text login is the fallback,
   but neither helps on an Ally if the window never opens. What should happen then?
-- **Scaling:** how should the window pick its size on a 7-inch screen and on a 4K monitor under Cage?
-- **Several monitors:** Cage stretches the window across all of them by default, and `-m last` uses
-  only the last one connected. Is that enough?
-- **Keyboard layouts:** where should the greeter read the system layout from, and should the touch
-  keyboard follow it?
+- **Scaling:** is the scale phoc picks by itself right on a 7-inch screen and on a 27-inch 4K monitor,
+  or does `phoc.ini` need to set it?
+- **Several monitors:** which one do phoc and Stevia use, and is that the right one?
+- **Keyboard layouts:** where should the greeter read the system layout from, and how does
+  Stevia get the same one?
+- **Long-term keyboard:** what replaces Stevia, if anything?
 - **License:** not chosen yet.
 
 Outside this project, but needed for the Ally: the disk passphrase and the one-time Secure Boot key
