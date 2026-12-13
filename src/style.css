@@ -1,0 +1,104 @@
+/* Adamite's dark turquoise. The tall controls are for fingers. */
+:root {
+  --accent-color: #40e0d0;
+  --accent-bg-color: #40e0d0;
+  --accent-fg-color: #121716;
+  --window-bg-color: #121716;
+  --window-fg-color: #dde4e2;
+  --popover-bg-color: #1e2524;
+  --popover-fg-color: #dde4e2;
+  --dialog-bg-color: #1e2524;
+  --dialog-fg-color: #dde4e2;
+}
+
+window,
+popover {
+  font-size: 13pt;
+}
+
+button,
+entry {
+  min-height: 46px;
+  min-width: 46px;
+}
+
+/* Digits leave the top and bottom of the line empty. */
+.clock {
+  margin: -8px 0;
+  font-weight: bold;
+}
+
+.clock.small {
+  font-size: 40pt;
+}
+
+.clock.medium {
+  font-size: 64pt;
+}
+
+.clock.large {
+  font-size: 110pt;
+}
+
+dropdown.sessions {
+  font-size: 15pt;
+}
+
+dropdown.sessions > button {
+  min-width: 190px;
+  min-height: 54px;
+  border-radius: 16px;
+}
+
+dropdown.sessions listview > row {
+  min-height: 56px;
+  padding: 0 12px;
+  border-radius: 12px;
+}
+
+dropdown.sessions listview > row:selected {
+  background: rgb(64 224 208 / 20%);
+}
+
+button.face {
+  min-width: 200px;
+  padding: 4px 12px;
+}
+
+button.face label {
+  font-size: 15pt;
+}
+
+.answer entry,
+.answer button {
+  min-height: 48px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* The text stops before the eye. */
+.answer entry {
+  padding-right: 48px;
+}
+
+button.peek {
+  min-width: 48px;
+  padding: 0;
+}
+
+/* The power choices cover the whole window instead of sitting in a box. */
+dialog.power dimming {
+  background: var(--window-bg-color);
+}
+
+dialog.power sheet {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+button.choice {
+  min-width: 140px;
+  min-height: 140px;
+}

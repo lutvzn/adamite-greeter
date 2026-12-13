@@ -1,0 +1,10 @@
+#!/bin/sh
+# What phoc runs: the touch keyboard, then the greeter. phoc ends when this script does.
+# Stevia sees the password, so its word completion is off.
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+gsettings set mobi.phosh.osk completion-mode '[]'
+phosh-osk-stevia &
+# shortcut: Stevia 0.57 needs up to 2 seconds to settle. If a text field gets the focus before that,
+# its keyboard never slides in. Remove the wait once Stevia fixes it, or is replaced.
+gdbus wait --session --timeout 5 sm.puri.OSK0 && sleep 2
+adamite-greeter

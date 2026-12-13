@@ -7,8 +7,9 @@ libadwaita (gtk4-rs bindings).
 Read [HANDOFF.md](HANDOFF.md) before starting work. It holds the full requirements, the checked facts
 and the open questions. This file is the short list of rules. If a decision changes, update both.
 
-There is no code yet. Once there is, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
-and `cargo test` before calling a change done.
+Adamite has no Rust, so build in the container: see "Building" in HANDOFF.md. Run `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings` and `cargo test` before calling a change done, and look at
+interface changes with `./try.sh`.
 
 ## Screens
 
@@ -29,8 +30,8 @@ The same window has to work on every screen size in this range, always 16:9. The
   physical keyboard.
 - Check every interface change at both ends of the range and at a laptop size in between, with touch
   only and with keyboard only.
-- phoc picks the scale from the screen size. Whether that is right at both ends is still open (see
-  HANDOFF.md), so don't hard-code a scale in the greeter.
+- phoc picks the scale from the screen size: 2 at 7 inches, 1 at 27 inches. Don't hard-code a scale in
+  the greeter.
 
 ## Scope
 
@@ -47,6 +48,8 @@ The same window has to work on every screen size in this range, always 16:9. The
   keyboard.
 - Stevia may be replaced later. Use normal GTK text fields, and keep anything specific to Stevia in
   one place.
+- Below the top bar, no control may take the focus when pressed (`set_focus_on_click(false)`). It would
+  close the keyboard and move the layout under the finger.
 - The greeter must still work with a physical keyboard if Stevia is missing or crashes.
 - phoc needs the `mutter-common` package, or it crashes.
 
@@ -72,7 +75,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 - After an `auth_error`, start a new session before trying again.
 - Messages are a 32-bit native-endian length, then UTF-8 JSON. Replies can arrive in pieces, so read
   exactly the announced length, and refuse absurd lengths.
-- Parse `Exec` as the Desktop Entry specification says and pass it as a list, never through a shell.
+- Parse `Exec` as the Desktop Entry specification says and quote every argument, because greetd runs the
+  command with `sh -c`.
 - The session starts only after the greeter exits.
 
 ## Interface
@@ -86,5 +90,5 @@ The same window has to work on every screen size in this range, always 16:9. The
 - Protocol changes need automated tests against a fake greetd socket: split replies, several
   questions, an expired password, errors and a closed connection.
 - Parsing changes need tests for session files and for missing or damaged state files.
-- To try the window without logging out, use Fedora's `greetd-fakegreet` package.
+- To try the window without logging out, use `./try.sh`.
 - VM and hardware tests are listed in HANDOFF.md. Say which ones you did not run.

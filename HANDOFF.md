@@ -1,6 +1,7 @@
 # adamite-greeter: handoff
 
-Status on 2026-12-13: requirements only. No code exists yet.
+Status on 2026-12-13: the "Must have" list is built and works in a container with real greetd, PAM,
+phoc and Stevia. It hasn't run in a VM or on real hardware yet. See "Tests it has to pass".
 
 adamite-greeter is a graphical, touch-friendly login window for [Adamite](https://github.com/lutvzn/adamite).
 It runs on [greetd](https://git.sr.ht/~kennylevinsen/greetd), which does the actual logging in.
@@ -34,31 +35,39 @@ touchscreens to 27-inch 4K monitors, all 16:9.
 - **Stevia is the touch keyboard for now** (checked: 0.57.0 is in Fedora 45), until there's a better
   alternative. It's a separate program, so keep the greeter independent of it: use normal GTK text
   fields, and keep anything specific to Stevia in one place. `ibus` isn't needed.
-- **No dependencies beyond these** without a reason written down here.
+- **No dependencies beyond these** without a reason written down here. The only other crate is
+  `serde_json`, because greetd's messages are JSON. The state file uses it too.
 
 ## First version
 
 ### Must have
 
-1. **Users:** list the people who can log in, and select the last one used. Leave out system accounts.
-2. **Password:** a box with a show/hide button, submitted with Enter or a button.
+1. **Users:** a carousel of the people who can log in, with the last one used in the middle and faint
+   neighbours on both sides. Swipe, tap or use the arrow keys to change user. Everyone has a round
+   picture with the first letter of their username. Leave out system accounts.
+2. **Password:** a box with the question and a show/hide button inside it, submitted with Enter or a
+   button. PAM accepts a user without a password before anything is asked. They still have to press
+   "Log in", or choosing them would log them in.
 3. **Sessions:** read `/usr/share/wayland-sessions/*.desktop`. Skip entries with `Hidden=true` or
    `NoDisplay=true`, or whose `TryExec` is missing. Remember the last choice for each user.
-   Hyprland is the default.
+   Hyprland is the default. The list is in the top left and shows each desktop's logo. Session files
+   don't name one, so the logos are built in, chosen by `DesktopNames`. Others get a plain screen icon.
 4. **Touch keyboard:** provided by Stevia. It opens when a field is tapped, and can be opened and
    closed by hand. It must be able to type every printable ASCII character, with keys big enough for
    a 7-inch 1080p screen. The window must stay usable in the space left above it.
-5. **Power:** restart and shut down, with a confirmation. No extra rights beyond what logind and
-   polkit already give the greeter's user.
+5. **Power:** one button opens an overlay with power off, restart, sleep and cancel. Choosing one acts
+   at once, so cancel has the focus first. No extra rights beyond what logind and polkit already give
+   the greeter's user.
 6. **Messages:** show what PAM sends, including wrong password, expired password and locked account.
    After a failure, clear the password and let the user try again.
 7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape.
 8. **Look:** dark, with Adamite's turquoise. Readable and touch-friendly at every size from a 7-inch
    1080p screen to a 27-inch 4K monitor.
+9. **Clock:** the time, large, in the top center. 24 hours, in the system's time zone.
 
 ### Should have
 
-- The clock and the battery level.
+- The battery level.
 - The current keyboard layout, and a way to change it.
 - Names on every control, so a screen reader could use them.
 
@@ -83,13 +92,28 @@ Tested on 2026-12-13 with a GTK 4 password field on a simulated 1080p screen at 
 - **Install `mutter-common` as well** (35 KB). phoc crashes without its settings schema, and Fedora's
   package doesn't pull it in (checked).
 - Stevia needs a session D-Bus. It can be opened and closed through `sm.puri.OSK0` on that bus.
-- The test turned on `screen-keyboard-enabled` in `org.gnome.desktop.a11y.applications`. Whether
-  Stevia needs that hasn't been checked.
+- Stevia only opens by itself with `screen-keyboard-enabled` turned on in
+  `org.gnome.desktop.a11y.applications` (checked in its source). The launcher does that.
+- **With a physical keyboard attached, Stevia doesn't open by itself.** Any input device with A, Enter
+  and Space counts as one (checked in phoc's source), and a handheld's extra buttons may be such a
+  device. So the greeter asks for the keyboard when a finger touches the password box, and the button
+  in the top right opens it too. From Stevia's source both work with a keyboard attached, but neither
+  has been tried that way yet.
 - Stevia's US layout contains every printable ASCII character (checked in its layout file).
-- phoc picks the scale from the screen size unless `phoc.ini` sets one (from its manual).
+- phoc picks the scale from the screen size unless `phoc.ini` sets one. Its formula gives 2 for a
+  7-inch 1080p screen and 1 for a 27-inch 4K monitor (checked in its source), if the screen reports
+  its real size. The layout and the keyboard work at both.
+- If a text field gets the focus within 2 seconds of Stevia starting, its keyboard may never slide in,
+  though it says it's visible (checked). Its first hide isn't finished yet, so it takes itself for
+  fully open. The launcher therefore waits 2 seconds before opening the greeter. Closing and
+  opening it with the button also gets it back.
+- Don't use `adw::Breakpoint` for layouts that change when the keyboard opens. It drops the focus, which
+  closes the keyboard again (checked).
+- Pressing something that takes the focus from the password box closes the keyboard, and the layout
+  moves before the finger is lifted. Controls below the top bar must not take the focus when pressed.
+- Typing on the keyboard by clicking works, with capitals, digits and symbols (checked).
 
-Not tested yet: typing on the keyboard, real touch input, real graphics hardware, and running under
-greetd.
+Not tested yet: real touch input and real graphics hardware.
 
 ## Talking to greetd
 
@@ -106,13 +130,16 @@ From greetd-ipc(7) (checked):
 Rules for the code:
 
 - **Don't assume one password question.** PAM can send any number of messages, in any order. An
-  expired password asks for the old one and then the new one twice.
+  expired password can ask for the old one and then the new one twice. greetd 0.10.3 doesn't get that
+  far, though: it never calls PAM's password change, so the login just fails with `NEW_AUTHTOK_REQD`
+  (checked). The greeter tells the user to change the password from a text login.
 - Answer `info` and `error` messages without a response, after showing them.
-- After an `auth_error`, start a new session before trying again.
+- After an `auth_error`, start a new session before trying again. greetd keeps the failed one until
+  `cancel_session`, and refuses a new one until then (checked in its source).
 - Never block the window while waiting for greetd.
 - Read exactly the announced number of bytes, since a reply can arrive in pieces. Refuse absurd lengths.
-- Parse `Exec` as the Desktop Entry specification says and pass it as a list. Never run it through
-  a shell with user input in it.
+- Parse `Exec` as the Desktop Entry specification says and pass it as a list. greetd joins that list
+  with spaces and runs it with `sh -c` (checked in its source), so quote every argument.
 - Set `XDG_SESSION_TYPE=wayland`, plus `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` based on the
   session file.
 
@@ -123,6 +150,33 @@ Sessions in the image today (checked):
 | Hyprland | `/usr/bin/start-hyprland` | `Hyprland` |
 | labwc | `labwc` | `labwc;wlroots` |
 | Niri | `niri-session` | `niri` |
+
+## Building
+
+Adamite has no Rust, so everything runs in a container described by `Containerfile.dev`.
+
+- `./try.sh` builds the greeter and opens it in a window with phoc, Stevia and greetd, all in a
+  container. Its users are in `Containerfile.dev`. Everyone's password is `password`, except for
+  `guest`, who has none. It doesn't use `greetd-fakegreet`, which only accepts one user.
+- To check a change:
+
+```sh
+podman build -t adamite-greeter-dev -f Containerfile.dev .
+podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w \
+    -v adamite-greeter-cargo:/root/.cargo adamite-greeter-dev \
+    sh -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'
+```
+
+To install: `target/release/adamite-greeter` and `data/adamite-greeter-session` go in `/usr/bin`.
+
+| File | Job |
+|---|---|
+| `src/ui.rs` | The window, and the conversation with greetd |
+| `src/greetd.rs` | greetd's protocol |
+| `src/sessions.rs`, `src/users.rs` | What can be chosen |
+| `src/state.rs` | The last choices, in `~greetd/.local/share/adamite-greeter/state.json` |
+| `data/adamite-greeter-session` | Starts Stevia, then the greeter |
+| `data/desktops/` | Desktop logos, built into the program. `SOURCES.md` has their licenses |
 
 ## Security
 
@@ -145,8 +199,8 @@ Sessions in the image today (checked):
 - The image empties `/var` as its last build step, so the state folder needs a `tmpfiles.d` entry.
   tuigreet used `d /var/lib/greetd 0750 greetd greetd -`.
 - greetd's configuration is `/etc/greetd/config.toml`. The command will be roughly
-  `phoc --no-xwayland -C <phoc.ini> -E <launcher>`, as user `greetd` on virtual terminal 1. The
-  launcher starts Stevia, then the greeter, and ends when the greeter does. phoc exits along with the
+  `phoc --no-xwayland -E adamite-greeter-session`, as user `greetd` on virtual terminal 1. That
+  script starts Stevia, then the greeter, and ends when the greeter does. phoc exits along with the
   program given to `-E` (checked).
 - Switching to a text login with Ctrl+Alt+F2 has to be tested under phoc.
 - `/etc/pam.d/greetd` on Fedora already calls `pam_oo7`, which unlocks the keyring with the login
@@ -177,10 +231,15 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
 
 ## Tests it has to pass
 
+1 and 2 pass. 3 works. In a container with real greetd and PAM these also worked: a wrong password and
+then the right one, an expired password, picking another user, logging in with only the touch keyboard
+(by clicking), logging in with Stevia killed, and remembering the last user and session. 4 and 5 are
+still to do.
+
 1. **Protocol:** automated tests against a fake greetd socket, covering split replies, several
    questions, an expired password, errors and a closed connection.
 2. **Parsing:** automated tests for session files and for missing or damaged state files.
-3. **By hand, no logout needed:** Fedora's `greetd-fakegreet` package.
+3. **By hand, no logout needed:** `./try.sh`.
 4. **In a VM** installed from the Adamite ISO, with Secure Boot and SELinux enforcing:
    - log in to Hyprland, labwc and Niri
    - the last user and session are remembered after a restart
@@ -198,8 +257,9 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
 
 - **Recovery without a keyboard:** greetd can restart the greeter, and a text login is the fallback,
   but neither helps on an Ally if the window never opens. What should happen then?
-- **Scaling:** is the scale phoc picks by itself right on a 7-inch screen and on a 27-inch 4K monitor,
-  or does `phoc.ini` need to set it?
+- **Keyboard on the Ally:** do its buttons count as a physical keyboard? Then the touch keyboard only
+  opens after a tap on the password box, not at startup.
+- **Scaling:** does the Ally's screen report its real size, so that phoc picks scale 2?
 - **Several monitors:** which one do phoc and Stevia use, and is that the right one?
 - **Keyboard layouts:** where should the greeter read the system layout from, and how does
   Stevia get the same one?

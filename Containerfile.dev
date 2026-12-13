@@ -1,0 +1,17 @@
+# Everything needed to build, test and try the greeter. See "Building" in HANDOFF.md.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf -y install --setopt=install_weak_deps=False \
+        cargo clippy rustfmt gcc gtk4-devel libadwaita-devel \
+        greetd phoc mutter-common stevia dbus-daemon adwaita-icon-theme && \
+    dnf clean all
+# The rest is for try.sh: a few people, and a greetd that opens the greeter as a window.
+RUN useradd -c "Ana Souza" ana && useradd bob && useradd -c "Carla Dias" carla && useradd user && \
+    printf '%s:password\n' ana bob carla user | chpasswd -c SHA512 && \
+    useradd guest && usermod -p '' guest
+RUN printf '%s\n' 'auth required pam_unix.so nullok' 'account required pam_unix.so' \
+        'session required pam_permit.so' > /etc/pam.d/greetd && \
+    rm -f /etc/pam.d/greetd-greeter && \
+    printf '%s\n' '[terminal]' 'vt = "none"' '[general]' 'source_profile = false' \
+        '[default_session]' 'user = "root"' \
+        'command = "env WAYLAND_DISPLAY=/run/desktop XDG_RUNTIME_DIR=/run WLR_RENDERER=pixman dbus-run-session phoc --no-xwayland -E adamite-greeter-session"' \
+        > /etc/greetd/config.toml
