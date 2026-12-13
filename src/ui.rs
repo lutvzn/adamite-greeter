@@ -735,16 +735,24 @@ fn face(user: &User) -> (gtk::Button, adw::Avatar) {
     (button, avatar)
 }
 
-fn clock() -> gtk::Label {
-    let clock = gtk::Label::new(None);
+fn clock() -> gtk::Box {
+    let time = gtk::Label::builder().css_classes(["time"]).build();
+    let date = gtk::Label::builder().css_classes(["date"]).build();
+    let clock = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    clock.append(&time);
+    clock.append(&date);
     let show = glib::clone!(
         #[weak]
-        clock,
+        time,
+        #[weak]
+        date,
         #[upgrade_or]
         glib::ControlFlow::Break,
         move || {
-            if let Ok(time) = glib::DateTime::now_local().and_then(|now| now.format("%H:%M")) {
-                clock.set_label(&time);
+            if let Ok(now) = glib::DateTime::now_local() {
+                for (label, format) in [(&time, "%H:%M"), (&date, "%a, %b %-d, %Y")] {
+                    label.set_label(&now.format(format).unwrap_or_default());
+                }
             }
             glib::ControlFlow::Continue
         }

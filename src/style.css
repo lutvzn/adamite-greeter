@@ -23,21 +23,33 @@ entry {
 }
 
 /* Digits leave the top and bottom of the line empty. */
-.clock {
-  margin: -8px 0;
-  font-weight: bold;
+.clock .time {
+  margin: -0.2em 0;
+  font-weight: 500;
 }
 
-.clock.small {
-  font-size: 40pt;
+.clock .date {
+  opacity: 0.8;
 }
 
-.clock.medium {
-  font-size: 64pt;
+.clock.small .time {
+  font-size: 36pt;
 }
 
-.clock.large {
+.clock.medium .time {
+  font-size: 72pt;
+}
+
+.clock.medium .date {
+  font-size: 19pt;
+}
+
+.clock.large .time {
   font-size: 110pt;
+}
+
+.clock.large .date {
+  font-size: 28pt;
 }
 
 dropdown.sessions {

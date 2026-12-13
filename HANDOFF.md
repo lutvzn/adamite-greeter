@@ -63,7 +63,8 @@ touchscreens to 27-inch 4K monitors, all 16:9.
 7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape.
 8. **Look:** dark, with Adamite's turquoise. Readable and touch-friendly at every size from a 7-inch
    1080p screen to a 27-inch 4K monitor.
-9. **Clock:** the time, large, in the top center. 24 hours, in the system's time zone.
+9. **Clock:** the time, large, in the top center, with the date below it. 24 hours, in the system's
+   time zone.
 
 ### Should have
 
