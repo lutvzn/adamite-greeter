@@ -48,6 +48,62 @@ fn scale_fits_the_screen() {
 }
 
 #[test]
+fn cage_gets_the_keyboard_layout() {
+    let cage = "echo \"$XKB_DEFAULT_LAYOUT/$XKB_DEFAULT_MODEL/$XKB_DEFAULT_VARIANT/$XKB_DEFAULT_OPTIONS\"; exec yes";
+    let (dir, path) = programs("layout", &[("cage", cage), ("adamite-greeter", "head -n1")]);
+    let xorg = |layout| {
+        format!(
+            "# Read by localed\nSection \"InputClass\"\n        Identifier \"system-keyboard\"\n        \
+             MatchIsKeyboard \"on\"\n        Option \"XkbLayout\" \"{layout}\"\n        \
+             Option \"XkbVariant\" \",nodeadkeys\"\nEndSection\n"
+        )
+    };
+    for (vconsole, xorg, expected) in [
+        (None, None, "///"),
+        // As localectl writes it. It wins over the other file.
+        (
+            Some(
+                "KEYMAP=br-abnt2\nXKBLAYOUT=br\nXKBMODEL=abnt2\nXKBOPTIONS=\"terminate:ctrl_alt_bksp\"\n",
+            ),
+            Some(xorg("us")),
+            "br/abnt2//terminate:ctrl_alt_bksp",
+        ),
+        // As the installer writes them.
+        (
+            Some("KEYMAP=\"de\"\nFONT=\"eurlatgr\"\n"),
+            Some(xorg("us,de")),
+            "us,de//,nodeadkeys/",
+        ),
+        // Damaged files change nothing, and nothing in them runs.
+        (
+            Some("XKBLAYOUT=$(echo us)\nXKBMODEL=a b\nif ((\n\""),
+            None,
+            "///",
+        ),
+    ] {
+        let script = fs::read_to_string("data/adamite-greeter-session").unwrap();
+        let (a, b) = (dir.join("vconsole.conf"), dir.join("00-keyboard.conf"));
+        for (file, text) in [(&a, vconsole.map(String::from)), (&b, xorg)] {
+            let _ = fs::remove_file(file);
+            if let Some(text) = text {
+                fs::write(file, text).unwrap();
+            }
+        }
+        let script = script
+            .replace("/etc/vconsole.conf", a.to_str().unwrap())
+            .replace("/etc/X11/xorg.conf.d/00-keyboard.conf", b.to_str().unwrap());
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cage_only_skips_the_graphics_driver_with_one_card() {
     // The pretend greeter prints what Cage said first, then ends, as after a login.
     let cage = "echo \"$* $WLR_RENDERER $WLR_DRM_DEVICES\"; exec yes";

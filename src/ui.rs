@@ -9,8 +9,9 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{DirectionType, gdk, gio, glib, pango};
 
+use crate::gamepad::{self, Button};
 use crate::greetd::{Client, Error, Reply};
-use crate::keyboard::{self, LETTERS_VIEW, PIN_VIEW, Press};
+use crate::keyboard::{self, GAMEPAD, LETTERS_VIEW, PIN_VIEW, Press};
 use crate::sessions::{self, Session};
 use crate::state::State;
 use crate::status;
@@ -180,8 +181,18 @@ pub fn open(start: Start) {
     // A button on top of the field, not the field's own icon: Tab can't reach that one.
     let field = gtk::Overlay::builder().child(&entry).build();
     field.add_overlay(&peek);
+    let caps_lock = gtk::Label::builder()
+        .label("Caps Lock")
+        .css_classes(["caps-lock"])
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Center)
+        .can_target(false)
+        .visible(false)
+        .build();
+    field.add_overlay(&caps_lock);
     let answer = row();
     answer.add_css_class("answer");
+    warn_of_caps_lock(&caps_lock, &answer);
     answer.append(&field);
     answer.append(&submit);
     let question = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -257,17 +268,21 @@ pub fn open(start: Start) {
     let keyboard = corner_button("input-keyboard-symbolic", "Keyboard");
     let view = gtk::Button::builder()
         .label("PIN")
-        .css_classes(["corner"])
+        .css_classes(["corner", "view"])
         .focus_on_click(false)
         .build();
-    keys.bind_property("reveal-child", &view, "visible")
+    let view_place = gtk::Overlay::builder().child(&view).build();
+    let badge = keyboard::badge(Button::Menu);
+    badge.set_valign(gtk::Align::Center);
+    view_place.add_overlay(&badge);
+    keys.bind_property("reveal-child", &view_place, "visible")
         .sync_create()
         .build();
     let on_top = row();
     on_top.set_halign(gtk::Align::End);
     on_top.set_margin_end(12);
     on_top.set_margin_bottom(12);
-    on_top.append(&view);
+    on_top.append(&view_place);
     on_top.append(&keyboard);
     let corner = gtk::Box::new(gtk::Orientation::Vertical, 0);
     corner.set_halign(gtk::Align::End);
@@ -468,7 +483,7 @@ pub fn open(start: Start) {
         #[strong]
         room,
         move || {
-            let keys = keyboard::new(glib::clone!(
+            let (keys, controller) = keyboard::new(glib::clone!(
                 #[strong]
                 ui,
                 move |press| ui.press(press)
@@ -488,6 +503,34 @@ pub fn open(start: Start) {
                 ui,
                 move |keys| ui.view.set_label(if is_pin(keys) { "abc" } else { "PIN" })
             ));
+            let press = glib::clone!(
+                #[strong]
+                ui,
+                #[weak]
+                keys,
+                move |button| match button {
+                    Button::Released => controller(button),
+                    _ if ui.window.visible_dialog().is_some() => {}
+                    _ if !ui.keys.reveals_child() => {
+                        // Nobody sees yet which button is which, so the first one only opens the pad.
+                        keys.set_visible_child_name(PIN_VIEW);
+                        ui.keys.set_reveal_child(true);
+                    }
+                    Button::Menu => ui.view.emit_clicked(),
+                    _ => controller(button),
+                }
+            );
+            let connected = glib::clone!(
+                #[strong]
+                ui,
+                move |connected| if connected {
+                    ui.window.add_css_class(GAMEPAD);
+                } else {
+                    ui.window.remove_css_class(GAMEPAD);
+                }
+            );
+            // The first picture doesn't wait for this.
+            glib::idle_add_local_once(move || gamepad::watch(press, connected));
             let keys = adw::Clamp::builder()
                 .maximum_size(1100)
                 .tightening_threshold(1100)
@@ -1084,6 +1127,49 @@ async fn logind(method: &str) -> Result<(), glib::Error> {
         )
         .await?;
     Ok(())
+}
+
+/// Shows `label` in the password box while Caps Lock is on, also for keyboards plugged in later.
+fn warn_of_caps_lock(label: &gtk::Label, answer: &gtk::Box) {
+    let Some(seat) = gdk::Display::default().and_then(|display| display.default_seat()) else {
+        return;
+    };
+    let update = glib::clone!(
+        #[weak]
+        label,
+        #[weak]
+        answer,
+        move |on: bool| {
+            if on == label.is_visible() {
+                return;
+            }
+            label.set_visible(on);
+            // Makes room, or a long password would run under the label.
+            if on {
+                answer.add_css_class("caps");
+                label.announce(
+                    "Caps Lock is on",
+                    gtk::AccessibleAnnouncementPriority::Medium,
+                );
+            } else {
+                answer.remove_css_class("caps");
+            }
+        }
+    );
+    let follow = glib::clone!(
+        #[strong]
+        update,
+        move |device: &gdk::Device| {
+            let update = update.clone();
+            device.connect_caps_lock_state_notify(move |device| update(device.is_caps_locked()));
+        }
+    );
+    if let Some(keyboard) = seat.keyboard() {
+        follow(&keyboard);
+        update(keyboard.is_caps_locked());
+    }
+    // shortcut: Cage doesn't say when one is unplugged, so the label stays until the next key.
+    seat.connect_device_added(move |_, device| follow(device));
 }
 
 fn row() -> gtk::Box {

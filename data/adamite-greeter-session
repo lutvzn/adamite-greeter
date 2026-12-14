@@ -17,6 +17,12 @@ case $cards in
     " card"*" card"* | "") ;;
     *) export WLR_RENDERER=pixman WLR_DRM_DEVICES="/dev/dri/${cards# }" ;;
 esac
+# The keyboard layout, from where localectl or else the installer saved it. Cage would always take US, and a
+# right password would come out wrong. Not run as a script, or a mistake in the file would end this one.
+for file in /etc/vconsole.conf /etc/X11/xorg.conf.d/00-keyboard.conf; do
+    layout=$(sed -nE 's/^\s*(Option\s+")?Xkb(Layout|Model|Variant|Options)"?[= \t]\s*["'\'']?([a-z0-9_,:()+.-]+)["'\'']?\s*$/XKB_DEFAULT_\U\2\E=\3/Ip' "$file" 2>/dev/null)
+    case $layout in *_LAYOUT=*) export $layout; break ;; esac
+done
 # GTK would otherwise:
 # - ask the desktop portal for settings, which starts it and several other programs, and wait up to 25 s
 export GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1

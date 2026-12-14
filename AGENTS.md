@@ -35,8 +35,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 
 ## Scope
 
-- Build the "Must have" list in HANDOFF.md first. Fingerprint login and controller navigation belong
-  to the second version.
+- Build the "Must have" list in HANDOFF.md first. Fingerprint login and moving around the page with
+  a controller belong to the second version. Typing with one, on the keyboard and the PIN pad, is built.
 - Don't add themes, wallpaper syncing, plugins, X11 sessions, remote login or automatic login.
 - No Qt. No new dependency, crates included, without a reason written in HANDOFF.md.
 - The touch keyboard is built in (`src/keyboard.rs`). Don't add Stevia, `ibus` or Maliit.
@@ -72,6 +72,8 @@ The same window has to work on every screen size in this range, always 16:9. The
   The password field keeps its text until Escape, also after switching users or a wrong password.
   Clear it when PAM asks another question, which may show its answer on screen.
 - The touch keyboard must not remember, suggest or log what was typed, nor save who uses the PIN pad.
+  The same goes for game controller buttons. Don't light up the key they press on the PIN pad. On the
+  letters, the frame that shows where the controller is has to leave the last letter after Enter.
 - Nothing on the login screen may open a terminal or another program.
 - Treat usernames, session files and the state file as untrusted. Damaged state means default
   settings, not a crash.

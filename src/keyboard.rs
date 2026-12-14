@@ -7,6 +7,8 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, glib, gsk};
 
+use crate::gamepad::Button;
+
 #[derive(Clone, Copy)]
 pub enum Press {
     Char(char),
@@ -19,6 +21,8 @@ pub enum Press {
 /// The names of the two children of the stack that `new` returns.
 pub const LETTERS_VIEW: &str = "letters";
 pub const PIN_VIEW: &str = "pin";
+/// The style class that shows the buttons of a game controller on the keys.
+pub const GAMEPAD: &str = "gamepad";
 
 const LETTERS: usize = 0;
 const SYMBOLS: usize = 1;
@@ -45,6 +49,8 @@ const HELD: [&str; 9] = [
     "uúùûü",
     "yýÿ",
 ];
+/// Where a game controller starts on the letters: at the g. A place is a column and a row.
+const START: (i32, i32) = (9, 1);
 /// The width of one choice above a held key.
 const CHOICE: i32 = 48;
 
@@ -53,6 +59,12 @@ const SHIFT: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z";
 const CAPS: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z M8 22 H16";
 const BACKSPACE: &str = "M9 5 H21 V19 H9 L3 12 Z M12 9 L17 15 M17 9 L12 15";
 const ENTER: &str = "M20 6 V13 H5 M9 9 L5 13 L9 17";
+/// The pad of a game controller, with an arrow at the top.
+const CROSS: &str = "M10 9 H14 V13 H18 V17 H14 V21 H10 V17 H6 V13 H10 Z M9 5 L12 2 L15 5 Z";
+/// The button with two windows.
+const VIEW: &str = "M4 5 H14 V13 H4 Z M10 16 V19 H20 V11 H17";
+/// The button with three lines.
+const MENU: &str = "M5 7 H19 M5 12 H19 M5 17 H19";
 
 /// The letter itself and what holding it offers, or nothing.
 fn held(letter: char) -> Vec<char> {
@@ -125,6 +137,10 @@ impl State {
 
 struct Keyboard {
     state: Cell<State>,
+    /// The letters and symbols.
+    grid: gtk::Grid,
+    /// Where a game controller is on them.
+    cursor: Cell<(i32, i32)>,
     /// The keys that change with the page, with their row and their place in it.
     chars: RefCell<Vec<(gtk::Label, usize, usize)>>,
     shift: OnceCell<gtk::Button>,
@@ -133,7 +149,36 @@ struct Keyboard {
     send: Box<dyn Fn(Press)>,
 }
 
+/// The next place from a key that starts at `left` and is `width` wide. Goes around at the edges.
+fn step((x, row): (i32, i32), left: i32, width: i32, to: Button) -> (i32, i32) {
+    let row = match to {
+        Button::Up => (row + 3) % 4,
+        Button::Down => (row + 1) % 4,
+        _ => row,
+    };
+    // The second row is half a key shorter at both ends.
+    let (first, last) = if row == 1 { (1, 18) } else { (0, 19) };
+    let x = match to {
+        Button::Left if left == first => last,
+        Button::Left => left - 1,
+        Button::Right if left + width > last => first,
+        Button::Right => left + width,
+        _ => x.clamp(first, last),
+    };
+    (x, row)
+}
+
 impl Keyboard {
+    fn select(&self, place: (i32, i32)) {
+        let at = |(x, row)| self.grid.child_at(x, row);
+        if let Some(old) = at(self.cursor.replace(place)) {
+            old.remove_css_class("cursor");
+        }
+        if let Some(new) = at(place) {
+            new.add_css_class("cursor");
+        }
+    }
+
     fn set(&self, state: State) {
         if self.state.replace(state) != state {
             self.refresh();
@@ -149,7 +194,8 @@ impl Keyboard {
             .set_text(if state.page == SYMBOLS { "abc" } else { "?123" });
         if let Some(button) = self.shift.get() {
             let caps = state.shift == Shift::Locked && state.page != SYMBOLS;
-            button.set_child(Some(&icon(if caps { CAPS } else { SHIFT })));
+            button.set_child(Some(&icon(if caps { CAPS } else { SHIFT }, 0.0)));
+            add_badge(button, Button::Lt);
             if state.shift == Shift::Off {
                 button.remove_css_class("on");
             } else {
@@ -161,20 +207,23 @@ impl Keyboard {
 
 /// Builds the keyboard, which calls `send` for every press. It's either the whole keyboard or the PIN pad,
 /// and stays that way until the greeter ends. Never save which: it would tell that a password is a number.
-pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
-    let keyboard = Rc::new(Keyboard {
-        state: Cell::default(),
-        chars: RefCell::default(),
-        shift: OnceCell::new(),
-        page: gtk::Label::default(),
-        send: Box::new(send),
-    });
+/// The function takes the buttons of a game controller.
+pub fn new(send: impl Fn(Press) + 'static) -> (gtk::Stack, impl Fn(Button)) {
     // Two columns for each letter, so that a row can start half a key later.
     let grid = gtk::Grid::builder()
         .column_homogeneous(true)
         .row_homogeneous(true)
         .css_classes(["keyboard"])
         .build();
+    let keyboard = Rc::new(Keyboard {
+        state: Cell::default(),
+        grid: grid.clone(),
+        cursor: Cell::new(START),
+        chars: RefCell::default(),
+        shift: OnceCell::new(),
+        page: gtk::Label::default(),
+        send: Box::new(send),
+    });
 
     for (row, start, count) in [(0, 0, 10), (1, 1, 9), (2, 3, 9)] {
         for i in 0..count {
@@ -207,20 +256,14 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
         }
     }
 
-    for (button, column, row, width) in [
-        (backspace(&keyboard), 17, 2, 3),
-        (enter(&keyboard), 17, 3, 3),
-        (
-            action(&keyboard, &gtk::Label::new(None), "Space", Press::Char(' ')),
-            5,
-            3,
-            10,
-        ),
-    ] {
-        grid.attach(&button, column, row, width, 1);
-    }
+    let backspace = backspace(&keyboard);
+    let enter = enter(&keyboard);
+    let space = action(&keyboard, &gtk::Label::new(None), "Space", Press::Char(' '));
+    grid.attach(&backspace, 17, 2, 3, 1);
+    grid.attach(&enter, 17, 3, 3, 1);
+    grid.attach(&space, 5, 3, 10, 1);
     let shift = key(
-        &icon(SHIFT),
+        &icon(SHIFT, 0.0),
         false,
         glib::clone!(
             #[strong]
@@ -234,7 +277,7 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
     shift.add_css_class("dark");
     shift.update_property(&[gtk::accessible::Property::Label("Shift")]);
     grid.attach(&shift, 0, 2, 3, 1);
-    let _ = keyboard.shift.set(shift);
+    let _ = keyboard.shift.set(shift.clone());
     let symbols = key(
         &keyboard.page,
         false,
@@ -247,44 +290,167 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
     symbols.add_css_class("dark");
     grid.attach(&symbols, 0, 3, 3, 1);
     keyboard.refresh();
+    keyboard.select(START);
+    for (key, button) in [
+        (&backspace, Button::X),
+        (&space, Button::Y),
+        (&symbols, Button::Lb),
+        (&enter, Button::Rt),
+    ] {
+        add_badge(key, button);
+    }
 
+    let (pad, digits) = pin_pad(&keyboard);
     let stack = gtk::Stack::new();
     stack.add_named(&grid, Some(LETTERS_VIEW));
-    stack.add_named(&pin_pad(&keyboard), Some(PIN_VIEW));
-    stack
+    stack.add_named(&pad, Some(PIN_VIEW));
+
+    let held: RefCell<Option<glib::SourceId>> = RefCell::default();
+    let controller = glib::clone!(
+        #[weak]
+        stack,
+        move |button| {
+            if let Some(timer) = held.take() {
+                timer.remove();
+            }
+            if stack.visible_child_name().as_deref() == Some(PIN_VIEW) {
+                if let Some((_, key)) = digits.iter().find(|(b, _)| *b == button) {
+                    key.emit_activate();
+                }
+                return;
+            }
+            let (x, row) = keyboard.cursor.get();
+            let here = keyboard.grid.child_at(x, row).and_downcast::<gtk::Button>();
+            match button {
+                Button::Up | Button::Left | Button::Down | Button::Right => {
+                    let go = glib::clone!(
+                        #[strong]
+                        keyboard,
+                        move || {
+                            let (x, row) = keyboard.cursor.get();
+                            if let Some(key) = keyboard.grid.child_at(x, row) {
+                                let (left, _, width, _) = keyboard.grid.query_child(&key);
+                                keyboard.select(step((x, row), left, width, button));
+                            }
+                        }
+                    );
+                    go();
+                    held.replace(Some(again(110, go)));
+                }
+                Button::X => {
+                    backspace.emit_activate();
+                    let key = backspace.clone();
+                    held.replace(Some(again(60, move || key.emit_activate())));
+                }
+                Button::A => here.iter().for_each(|key| key.emit_activate()),
+                Button::Y => space.emit_activate(),
+                Button::Lt => shift.emit_activate(),
+                Button::Lb => symbols.emit_activate(),
+                Button::Rt => enter.emit_activate(),
+                _ => {}
+            }
+        }
+    );
+    (stack, controller)
 }
 
-/// Only numbers, in the order of a phone.
-fn pin_pad(keyboard: &Rc<Keyboard>) -> adw::Clamp {
+/// Only numbers, in the order of a phone, and which button of a game controller presses which key. The
+/// digits have the same ones as in Windows.
+fn pin_pad(keyboard: &Rc<Keyboard>) -> (adw::Clamp, Vec<(Button, gtk::Button)>) {
     let grid = gtk::Grid::builder()
         .column_homogeneous(true)
         .row_homogeneous(true)
         .css_classes(["keyboard", "pin"])
         .build();
-    for (i, digit) in "1234567890".chars().enumerate() {
+    let mut keys = Vec::new();
+    let buttons = [
+        Button::Up,
+        Button::Left,
+        Button::Down,
+        Button::Right,
+        Button::Lt,
+        Button::Rt,
+        Button::Lb,
+        Button::Rb,
+        Button::Y,
+        Button::X,
+    ];
+    for (i, (digit, button)) in "1234567890".chars().zip(buttons).enumerate() {
         let name = digit.to_string();
         let label = gtk::Label::new(Some(&name));
-        let button = action(keyboard, &label, &name, Press::Char(digit));
+        let key = action(keyboard, &label, &name, Press::Char(digit));
         let (i, width) = if digit == '0' { (9, 3) } else { (i as i32, 1) };
-        grid.attach(&button, i % 3, i / 3, width, 1);
+        grid.attach(&key, i % 3, i / 3, width, 1);
+        keys.push((button, key));
     }
-    grid.attach(&backspace(keyboard), 3, 0, 1, 2);
-    grid.attach(&enter(keyboard), 3, 2, 1, 2);
-    adw::Clamp::builder()
+    let (backspace, enter) = (backspace(keyboard), enter(keyboard));
+    grid.attach(&backspace, 3, 0, 1, 2);
+    grid.attach(&enter, 3, 2, 1, 2);
+    keys.extend([(Button::View, backspace), (Button::A, enter)]);
+    for (button, key) in &keys {
+        add_badge(key, *button);
+    }
+    let pad = adw::Clamp::builder()
         .maximum_size(600)
         .tightening_threshold(600)
         .child(&grid)
-        .build()
+        .build();
+    (pad, keys)
+}
+
+/// A small picture of a button of a game controller, for the corner of what it presses. It only shows
+/// inside something with the style class `GAMEPAD`.
+pub fn badge(button: Button) -> gtk::Widget {
+    let letters = |text| {
+        let label = gtk::Label::new(Some(text));
+        label.add_css_class("letters");
+        label.upcast()
+    };
+    let badge: gtk::Widget = match button {
+        Button::Up => icon(CROSS, 0.0).upcast(),
+        Button::Left => icon(CROSS, -90.0).upcast(),
+        Button::Down => icon(CROSS, 180.0).upcast(),
+        Button::Right => icon(CROSS, 90.0).upcast(),
+        Button::View => icon(VIEW, 0.0).upcast(),
+        Button::Menu => icon(MENU, 0.0).upcast(),
+        Button::Lt => letters("LT"),
+        Button::Rt => letters("RT"),
+        Button::Lb => letters("LB"),
+        Button::Rb => letters("RB"),
+        Button::X => letters("X"),
+        Button::Y => letters("Y"),
+        Button::A => letters("A"),
+        Button::Released => letters(""),
+    };
+    badge.add_css_class("badge");
+    badge.set_can_target(false);
+    badge.set_halign(gtk::Align::End);
+    badge.set_valign(gtk::Align::Start);
+    badge
+}
+
+fn add_badge(key: &gtk::Button, button: Button) {
+    let face = key.child();
+    key.set_child(gtk::Widget::NONE);
+    let overlay = gtk::Overlay::builder().build();
+    overlay.set_child(face.as_ref());
+    overlay.add_overlay(&badge(button));
+    key.set_child(Some(&overlay));
 }
 
 fn backspace(keyboard: &Rc<Keyboard>) -> gtk::Button {
-    let button = action(keyboard, &icon(BACKSPACE), "Backspace", Press::Backspace);
+    let button = action(
+        keyboard,
+        &icon(BACKSPACE, 0.0),
+        "Backspace",
+        Press::Backspace,
+    );
     button.add_css_class("dark");
     button
 }
 
 fn enter(keyboard: &Rc<Keyboard>) -> gtk::Button {
-    let button = action(keyboard, &icon(ENTER), "Enter", Press::Enter);
+    let button = action(keyboard, &icon(ENTER, 0.0), "Enter", Press::Enter);
     button.add_css_class("enter");
     button
 }
@@ -305,6 +471,8 @@ fn action(
             move |_| {
                 if matches!(press, Press::Enter) {
                     keyboard.set(State::default());
+                    // Or it would stay on the last letter of the password.
+                    keyboard.select(START);
                 }
                 (keyboard.send)(press);
             }
@@ -326,6 +494,12 @@ fn key(face: &impl IsA<gtk::Widget>, repeat: bool, press: impl Fn(i32) + 'static
         .vexpand(true)
         .build();
     let press = Rc::new(press);
+    // For a game controller. It counts as the second press in a row, so shift locks on the next one.
+    button.connect_activate(glib::clone!(
+        #[strong]
+        press,
+        move |_| press(2)
+    ));
     let held: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     let finger = gtk::GestureClick::builder()
         .propagation_phase(gtk::PropagationPhase::Capture)
@@ -340,15 +514,7 @@ fn key(face: &impl IsA<gtk::Widget>, repeat: bool, press: impl Fn(i32) + 'static
             press(presses);
             if repeat {
                 let press = press.clone();
-                let mut ticks = 0;
-                let timer = glib::timeout_add_local(Duration::from_millis(60), move || {
-                    ticks += 1;
-                    if ticks > 7 {
-                        press(1);
-                    }
-                    glib::ControlFlow::Continue
-                });
-                if let Some(old) = held.replace(Some(timer)) {
+                if let Some(old) = held.replace(Some(again(60, move || press(1)))) {
                     old.remove();
                 }
             }
@@ -366,6 +532,18 @@ fn key(face: &impl IsA<gtk::Widget>, repeat: bool, press: impl Fn(i32) + 'static
     ));
     button.add_controller(finger);
     button
+}
+
+/// Calls `act` again and again, after a moment.
+fn again(every: u64, act: impl Fn() + 'static) -> glib::SourceId {
+    let mut waited = 0;
+    glib::timeout_add_local(Duration::from_millis(every), move || {
+        waited += every;
+        if waited > 420 {
+            act();
+        }
+        glib::ControlFlow::Continue
+    })
 }
 
 /// What's shown above a held key. Sliding sideways moves through it.
@@ -527,8 +705,8 @@ fn hold(keyboard: &Rc<Keyboard>, key: &gtk::Button, typed: Rc<Cell<char>>, right
     key.add_controller(drag);
 }
 
-/// Draws a path, on a grid of 24 by 24, in the color of the text.
-fn icon(path: &'static str) -> gtk::DrawingArea {
+/// Draws a path, on a grid of 24 by 24, in the color of the text. It can be turned, in degrees.
+fn icon(path: &'static str, turn: f64) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(24)
         .content_height(24)
@@ -544,7 +722,9 @@ fn icon(path: &'static str) -> gtk::DrawingArea {
             color.blue().into(),
             color.alpha().into(),
         );
-        cr.translate(f64::from(width - 24) / 2.0, f64::from(height - 24) / 2.0);
+        cr.translate(f64::from(width) / 2.0, f64::from(height) / 2.0);
+        cr.rotate(turn.to_radians());
+        cr.translate(-12.0, -12.0);
         cr.set_line_width(2.0);
         cr.set_line_join(gtk::cairo::LineJoin::Round);
         cr.set_line_cap(gtk::cairo::LineCap::Round);
@@ -569,7 +749,7 @@ mod tests {
         for c in ' '..='~' {
             assert!(all.contains(c), "{c} is missing");
         }
-        for path in [SHIFT, CAPS, BACKSPACE, ENTER] {
+        for path in [SHIFT, CAPS, BACKSPACE, ENTER, CROSS, VIEW, MENU] {
             assert!(gsk::Path::parse(path).is_ok(), "{path}");
         }
     }
@@ -589,6 +769,23 @@ mod tests {
         assert_eq!(symbols.char(0, 0), '1');
         assert_eq!(symbols.shift(false).typed().char(0, 0), '~');
         assert_eq!(symbols.page(), start);
+    }
+
+    #[test]
+    fn steps_of_a_controller() {
+        // From the g to the h, and past both ends of its row.
+        assert_eq!(step(START, 9, 2, Button::Right), (11, 1));
+        assert_eq!(step((1, 1), 1, 2, Button::Left), (18, 1));
+        assert_eq!(step((17, 1), 17, 2, Button::Right), (1, 1));
+        // From the q to the p, the a and the symbols. From the p to the q and the l.
+        assert_eq!(step((0, 0), 0, 2, Button::Left), (19, 0));
+        assert_eq!(step((0, 0), 0, 2, Button::Down), (1, 1));
+        assert_eq!(step((0, 0), 0, 2, Button::Up), (0, 3));
+        assert_eq!(step((19, 0), 18, 2, Button::Right), (0, 0));
+        assert_eq!(step((19, 0), 18, 2, Button::Down), (18, 1));
+        // Down to the space bar and back up is the same letter.
+        assert_eq!(step((9, 2), 9, 2, Button::Down), (9, 3));
+        assert_eq!(step((9, 3), 5, 10, Button::Up), (9, 2));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod gamepad;
 mod greetd;
 mod keyboard;
 mod sessions;

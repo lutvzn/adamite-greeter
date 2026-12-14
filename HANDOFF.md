@@ -61,7 +61,8 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    as on a phone, reach every printable ASCII character and are big enough for a 7-inch 1080p screen.
    Holding a letter shows its accents, and sliding sideways picks one. Pressing shift twice locks it, and
    holding backspace repeats. The PIN button next to the keyboard button switches to a pad with only
-   numbers, until it's pressed again or the greeter ends.
+   numbers, until it's pressed again or the greeter ends. A game controller can type on both. See
+   "Game controllers".
 5. **Power:** one button opens an overlay with power off, restart, sleep and cancel. Choosing one acts
    at once, so cancel has the focus first. No extra rights beyond what logind and polkit already give
    the greeter's user.
@@ -70,7 +71,8 @@ touchscreens to 27-inch 4K monitors, all 16:9.
 7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape. Alt with an arrow key,
    or Super with H, J, K or L, moves between the rows of the page: session and power, users, password,
    keyboard buttons. Up and down go to the first control of a row. On the users, left and right change
-   user. They also work in the session list and the power menu.
+   user. They also work in the session list and the power menu. It has the system's layout, and the
+   password box says so while Caps Lock is on. See "Keyboard layout".
 8. **Look:** dark, with Adamite's turquoise. Readable and touch-friendly at every size from a 7-inch
    1080p screen to a 27-inch 4K monitor.
 9. **Clock:** the time, large, in the top center, with the date below it. 24 hours, in the system's
@@ -82,7 +84,7 @@ touchscreens to 27-inch 4K monitors, all 16:9.
   They only show the state, so there's no way to choose a network. What a device doesn't have stays
   hidden. They come from UPower and NetworkManager, which both run in the image and let any user read
   this (checked). No volume: each user has their own sound server, so it wouldn't be theirs.
-- The current keyboard layout, and a way to change it.
+- A button that shows the keyboard layout and changes it, for people who use more than one.
 - Names on every control, so a screen reader could use them.
 
 ### Second version
@@ -126,6 +128,52 @@ Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic log
 
 Touch works in a VM with a pretend touchscreen: typing with two overlapping fingers, accents and swiping
 (checked). Not tested yet: a real touchscreen and real graphics hardware.
+
+## Game controllers
+
+Both the keyboard and the PIN pad work with a controller. While one is connected, the keys show their
+buttons. Menu switches between the two.
+
+On the letters, the D-pad moves a white frame over the keys and A presses the one inside. Holding the D-pad
+keeps moving, and the edges lead to the other side. These work from anywhere:
+
+| Key | Button | Key | Button |
+|---|---|---|---|
+| Shift | LT | Backspace | X, repeats when held |
+| Symbols | LB | Space | Y |
+| Enter | RT | | |
+
+Pressing LT twice locks shift. The PIN pad has the same buttons for the digits as in Windows:
+
+| Key | Button | Key | Button |
+|---|---|---|---|
+| 1, 2, 3, 4 | D-pad up, left, down, right | 9, 0 | Y, X |
+| 5, 6 | LT, RT | Backspace | View |
+| 7, 8 | LB, RB | Enter | A |
+
+- If the keyboard is closed, the first button only opens the PIN pad, so nobody needs to touch the screen.
+- On the PIN pad, a key doesn't light up when its button is pressed, or someone watching could read the
+  number. On the letters the frame can't be hidden. Enter moves it back to the g, so it doesn't stay on the
+  last letter.
+- Not built: accents, which need a finger, and moving with the stick.
+- Cage doesn't pass controllers on, so `src/gamepad.rs` reads them from the kernel, in `/dev/input`. systemd
+  lets the user of the active screen do that. No right or package was added.
+- It looks for new ones every 2 seconds. SELinux doesn't let the greeter watch that folder (checked in a VM).
+- The kernel keeps sending after a switch to a text login, so the greeter ignores buttons then.
+- Moving around the page with a controller belongs to the second version.
+
+## Keyboard layout
+
+- Cage only knows US, unless the `XKB_DEFAULT_*` variables say otherwise. A right password would then come
+  out wrong on a Brazilian or German keyboard. So `data/adamite-greeter-session` sets them first.
+- It reads `/etc/vconsole.conf`, where `localectl` saves the layout, or else
+  `/etc/X11/xorg.conf.d/00-keyboard.conf`, where the installer does. `localectl` without a file, or a console
+  keymap without an X one, means US. Only plain names are taken, and nothing in the files runs.
+- With several layouts the first one counts, and the shortcut saved with them switches.
+- It takes about 2 ms for each file.
+- The touch keyboard and controllers type characters, not keys, so neither the layout nor Caps Lock
+  changes them.
+- Cage doesn't say when a keyboard is unplugged. If Caps Lock was on, its label stays until the next key.
 
 ## Starting fast
 
@@ -231,6 +279,7 @@ from libadwaita) and the logos in `data/desktops/`.
 |---|---|
 | `src/ui.rs` | The window, and the conversation with greetd |
 | `src/keyboard.rs` | The touch keyboard |
+| `src/gamepad.rs` | Reads game controllers for the touch keyboard |
 | `src/status.rs` | The battery and network icons |
 | `src/greetd.rs` | greetd's protocol |
 | `src/sessions.rs`, `src/users.rs` | What can be chosen |
@@ -338,8 +387,7 @@ and SELinux enforcing. Earlier VM tests also covered two graphics cards. 5 is st
 - **Scaling:** does the Ally's screen report its real size, so that the launcher picks scale 2?
 - **Several monitors:** which one does `-m last` pick, and is that the right one? What if it is
   switched off?
-- **Keyboard layouts:** where should the greeter read the system layout from? The touch keyboard is
-  QWERTY only, with accents on held letters.
+- **Touch keyboard layouts:** it's QWERTY only, with accents on held letters. Is that enough?
 
 Outside this project, but needed for the Ally: the disk passphrase and the one-time Secure Boot key
 step both come before the login window, and will probably need a USB keyboard for now.
