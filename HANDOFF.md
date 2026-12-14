@@ -220,7 +220,11 @@ podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w \
 - `./bench.sh` measures the speed, in the same container, and fails if the greeter got slow.
 
 To install: `target/release/adamite-greeter`, `data/adamite-greeter-session` and `data/adamite-greeter-screen`
-go in `/usr/bin`. They need `cage`, `wlr-randr` and `awk`.
+go in `/usr/bin`, and `data/adamite-greeter.conf` in `/usr/lib/tmpfiles.d`. They need `greetd`, `cage`,
+`wlr-randr` and `awk`.
+
+The license is AGPL 3.0 only, in `LICENSE`. Two parts keep their own: `src/adwaita.css` (LGPL 2.1 or later,
+from libadwaita) and the logos in `data/desktops/`.
 
 | File | Job |
 |---|---|
@@ -233,6 +237,7 @@ go in `/usr/bin`. They need `cage`, `wlr-randr` and `awk`.
 | `src/style.css`, `src/adwaita.css` | The look: our own, and the part of libadwaita's that is needed |
 | `data/adamite-greeter-session` | What greetd runs: starts Cage and the greeter, set up to be fast |
 | `data/adamite-greeter-screen` | What Cage runs: sets the scale and tells the greeter the display |
+| `data/adamite-greeter.conf` | Creates the folder for the last choices at boot |
 | `tests/launcher.rs` | Tests for these two scripts |
 | `bench.sh`, `bench.py` | The speed test |
 | `pretend-status.py` | The battery and Wi-Fi in `try.sh`, which has no real ones |
@@ -329,7 +334,6 @@ desktops are still to do, and so is 5.
   switched off?
 - **Keyboard layouts:** where should the greeter read the system layout from? The touch keyboard is
   QWERTY only, with accents on held letters.
-- **License:** not chosen yet.
 
 Outside this project, but needed for the Ally: the disk passphrase and the one-time Secure Boot key
 step both come before the login window, and will probably need a USB keyboard for now.
