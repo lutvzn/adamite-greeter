@@ -2,7 +2,11 @@
 FROM registry.fedoraproject.org/fedora:45
 RUN dnf -y install --setopt=install_weak_deps=False \
         cargo clippy rustfmt gcc gtk4-devel libadwaita-devel \
-        greetd cage wlr-randr dbus-daemon python3-gobject adwaita-icon-theme && \
+        greetd cage wlr-randr dbus-daemon python3-gobject adwaita-icon-theme wtype && \
+    dnf clean all
+# For bench.sh: what GTK starts in the real image, unless it's told not to.
+RUN dnf -y install --setopt=install_weak_deps=False \
+        at-spi2-core dconf gvfs xdg-desktop-portal-gtk && \
     dnf clean all
 # The rest is for try.sh: a few people, and a greetd that opens the greeter as a window.
 RUN useradd -c "Ana Souza" ana && useradd bob && useradd -c "Carla Dias" carla && useradd user && \
@@ -13,7 +17,7 @@ RUN printf '%s\n' 'auth required pam_unix.so nullok' 'account required pam_unix.
     rm -f /etc/pam.d/greetd-greeter && \
     printf '%s\n' '[terminal]' 'vt = "none"' '[general]' 'source_profile = false' \
         '[default_session]' 'user = "root"' \
-        'command = "env WAYLAND_DISPLAY=/run/desktop XDG_RUNTIME_DIR=/run WLR_RENDERER=pixman dbus-run-session cage -- adamite-greeter-session"' \
+        'command = "env WAYLAND_DISPLAY=/run/desktop XDG_RUNTIME_DIR=/run WLR_RENDERER=pixman adamite-greeter-session"' \
         > /etc/greetd/config.toml
 # Lets pretend-status.py stand in for UPower and NetworkManager.
 RUN printf '%s\n' '<busconfig><policy user="root"><allow own="*"/><allow send_destination="*"/></policy></busconfig>' \

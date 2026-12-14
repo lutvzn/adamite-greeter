@@ -30,7 +30,7 @@ The same window has to work on every screen size in this range, always 16:9. The
   physical keyboard.
 - Check every interface change at both ends of the range and at a laptop size in between, with touch
   only and with keyboard only.
-- `data/adamite-greeter-session` picks the scale from the screen size: 2 at 7 inches, 1 at 27 inches.
+- `data/adamite-greeter-screen` picks the scale from the screen size: 2 at 7 inches, 1 at 27 inches.
   Cage doesn't do this by itself. Don't hard-code a scale in the greeter.
 
 ## Scope
@@ -50,8 +50,19 @@ The same window has to work on every screen size in this range, always 16:9. The
 - The keyboard must reach every printable ASCII character. A test checks this.
 - No control outside the password box may take the focus when pressed (`set_focus_on_click(false)`), or
   typing on a physical keyboard afterwards would do nothing.
-- Start Cage with `-m last`, or the window is stretched across all screens, and with `-s`, or there is
-  no way to a text login.
+- `data/adamite-greeter-session` starts Cage. It has to be with `-m last`, or the window is stretched across
+  all screens, and with `-s`, or there is no way to a text login.
+
+## Speed
+
+- The first picture has to be complete, and comes within 70 ms of greetd starting the launcher on a 2023
+  laptop. Run `./bench.sh` after changing how the greeter starts or draws. It fails if that got slower or
+  if another program was started.
+- The settings in `data/adamite-greeter-session` are most of the speed. "Starting fast" in HANDOFF.md says
+  what each one does.
+- No `adw::Application`: it connects to the session bus, which starts other programs.
+- `src/adwaita.css` holds only the part of libadwaita's style that this window needs. A new kind of widget
+  looks plain until its rules are copied there.
 
 ## Security
 
@@ -70,7 +81,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 
 ## greetd and sessions
 
-- Never block the GTK main loop while waiting for greetd.
+- Never block the GTK main loop while waiting for greetd. `Client` blocks, so `ui.rs` calls it on
+  another thread, with `wait`.
 - PAM can send any number of messages in any order. Never assume a single password question.
 - Show `info` and `error` messages, then answer them without a response.
 - After an `auth_error`, start a new session before trying again.

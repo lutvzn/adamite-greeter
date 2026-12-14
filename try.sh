@@ -14,7 +14,7 @@ podman run --rm --init --tz=local \
     -v /usr/share/wayland-sessions:/usr/share/wayland-sessions:ro \
     adamite-greeter-dev sh -c '
         cargo build --release
-        install -m755 target/release/adamite-greeter data/adamite-greeter-session /usr/bin/
+        install -m755 target/release/adamite-greeter data/adamite-greeter-* /usr/bin/
         mkdir -p /run/dbus
         dbus-daemon --system --fork
         python3 pretend-status.py &

@@ -42,7 +42,10 @@ pub fn new() -> gtk::Box {
 /// Shows an icon and the text a screen reader says for it.
 fn show(image: &gtk::Image, icon: Option<(String, &str)>) {
     image.set_visible(icon.is_some());
-    if let Some((icon, label)) = icon {
+    // Setting the same one again would redraw the whole window.
+    if let Some((icon, label)) = icon
+        && image.icon_name().as_deref() != Some(&icon)
+    {
         image.set_icon_name(Some(&icon));
         image.update_property(&[gtk::accessible::Property::Label(label)]);
     }

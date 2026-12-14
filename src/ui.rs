@@ -1,15 +1,15 @@
 //! The login window and the conversation behind it.
 
 use std::cell::{Cell, RefCell};
-use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, pango};
 
-use crate::greetd::{Client, Reply};
+use crate::greetd::{Client, Error, Reply};
 use crate::keyboard::{self, LETTERS_VIEW, PIN_VIEW, Press};
 use crate::sessions::{self, Session};
 use crate::state::State;
@@ -20,7 +20,7 @@ const SESSIONS: &str = "/usr/share/wayland-sessions";
 const DEFAULT_SESSION: &str = "hyprland";
 
 struct Ui {
-    window: adw::ApplicationWindow,
+    window: adw::Window,
     carousel: adw::Carousel,
     /// One for each of `users`, in the same order.
     faces: Vec<gtk::Button>,
@@ -44,6 +44,8 @@ struct Ui {
     state: RefCell<State>,
     state_path: PathBuf,
     client: RefCell<Option<Client>>,
+    /// The login that began before the window, until its answer is shown.
+    login: Cell<Option<Login>>,
     /// A request is on its way, so greetd can't take another one.
     busy: Cell<bool>,
     /// Shows that it takes long, if `busy` lasts.
@@ -54,12 +56,67 @@ struct Ui {
     ready: Cell<bool>,
 }
 
-pub fn open(app: &adw::Application) {
+/// What the window shows, and the login of the last user, which is already on its way.
+pub struct Start {
+    users: Vec<User>,
+    selected: usize,
+    sessions: Vec<Session>,
+    state: State,
+    state_path: PathBuf,
+    login: Option<Login>,
+}
+
+/// The answer is only good for the user it names.
+type Login = JoinHandle<Result<(Client, String, Reply), Error>>;
+
+/// Doesn't need GTK, so it can run while GTK starts.
+pub fn prepare() -> Start {
     let mut users = users::load();
-    let sessions = sessions::load(Path::new(SESSIONS));
     let state_path = glib::user_data_dir().join("adamite-greeter/state.json");
     let state = State::load(&state_path);
     let selected = users::center(&mut users, &state.last_user);
+    let login = users.get(selected).map(|user| {
+        let user = user.name.clone();
+        thread::spawn(move || {
+            let client = connect()?;
+            let reply = log_in(&client, &user)?;
+            Ok((client, user, reply))
+        })
+    });
+    Start {
+        login,
+        sessions: sessions::load(Path::new(SESSIONS)),
+        users,
+        selected,
+        state,
+        state_path,
+    }
+}
+
+fn connect() -> Result<Client, Error> {
+    Client::connect(&std::env::var("GREETD_SOCK").map_err(|_| "GREETD_SOCK isn't set")?)
+}
+
+fn log_in(client: &Client, user: &str) -> Result<Reply, Error> {
+    // greetd refuses a new login while the last one, even a failed one, is there.
+    client.cancel_session()?;
+    client.create_session(user)
+}
+
+/// Does something slow on another thread.
+async fn wait<T: Send + 'static>(slow: impl FnOnce() -> T + Send + 'static) -> T {
+    gio::spawn_blocking(slow).await.expect("a thread failed")
+}
+
+pub fn open(start: Start) {
+    let Start {
+        users,
+        selected,
+        sessions,
+        state,
+        state_path,
+        login,
+    } = start;
 
     let carousel = adw::Carousel::builder().hexpand(true).build();
     let (faces, avatars): (Vec<_>, Vec<_>) = users.iter().map(face).unzip();
@@ -95,6 +152,10 @@ pub fn open(app: &adw::Application) {
         .buffer(&gtk::PasswordEntryBuffer::new())
         .hexpand(true)
         .enable_undo(false)
+        // What GTK would pick, after loading several fonts to look for it.
+        .invisible_char('•'.into())
+        // Or the menu offers GTK's emoji picker.
+        .input_hints(gtk::InputHints::NO_EMOJI)
         .build();
     let peek = gtk::ToggleButton::builder()
         .icon_name("view-reveal-symbolic")
@@ -218,45 +279,11 @@ pub fn open(app: &adw::Application) {
     screen.add_overlay(&corner);
     screen.add_overlay(&keys);
 
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
+    let window = adw::Window::builder()
         .title("Log in")
         .content(&screen)
         .maximized(true)
         .build();
-    // Not an `adw::Breakpoint`: it hides the content for a moment, which takes the focus.
-    window.connect_realize(glib::clone!(
-        #[strong]
-        keys,
-        move |window| {
-            let Some(surface) = window.surface() else {
-                return;
-            };
-            let (avatars, clock, room) = (avatars.clone(), clock.clone(), room.clone());
-            let (keys, lift) = (keys.clone(), lift.clone());
-            surface.connect_height_notify(move |surface| {
-                // Four rows of 48 or 60 pixels, and a margin.
-                let keyboard = if surface.height() < 700 { 200 } else { 248 };
-                room.set_height_request(keyboard);
-                for revealer in [&keys, &lift] {
-                    if let Some(child) = revealer.child() {
-                        child.set_height_request(keyboard);
-                    }
-                }
-                let (picture, time) = match surface.height() - keyboard {
-                    ..500 => (72, "small"),
-                    500..600 => (128, "medium"),
-                    600..1000 => (160, "medium"),
-                    _ => (160, "large"),
-                };
-                for avatar in &avatars {
-                    avatar.set_size(picture);
-                    avatar.set_margin_top(picture / 10);
-                }
-                clock.set_css_classes(&["clock", "numeric", time]);
-            });
-        }
-    ));
     // Only a login closes the window, not a shortcut such as Alt+F4.
     window.connect_close_request(|_| glib::Propagation::Stop);
 
@@ -280,6 +307,7 @@ pub fn open(app: &adw::Application) {
         state: RefCell::new(state),
         state_path,
         client: RefCell::default(),
+        login: Cell::new(login),
         busy: Cell::default(),
         wait: RefCell::default(),
         asking: Cell::default(),
@@ -288,20 +316,6 @@ pub fn open(app: &adw::Application) {
 
     ui.select_session();
     ui.show_selected();
-    // Before the carousel has a size, it would stop at the first user and report them as chosen.
-    ui.carousel.add_tick_callback(glib::clone!(
-        #[strong]
-        ui,
-        move |carousel, _| {
-            if carousel.width() == 0 {
-                return glib::ControlFlow::Continue;
-            }
-            if let Some(face) = ui.faces.get(ui.selected.get()) {
-                carousel.scroll_to(face, false);
-            }
-            glib::ControlFlow::Break
-        }
-    ));
     ui.carousel.connect_position_notify(glib::clone!(
         #[strong]
         ui,
@@ -409,38 +423,110 @@ pub fn open(app: &adw::Application) {
         move |_| ui.power_menu()
     ));
 
-    let keys = keyboard::new(glib::clone!(
+    let add_keyboard = glib::clone!(
         #[strong]
         ui,
-        move |press| ui.press(press)
-    ));
-    let is_pin = |keys: &gtk::Stack| keys.visible_child_name().as_deref() == Some(PIN_VIEW);
-    view.connect_clicked(glib::clone!(
-        #[weak]
-        keys,
-        move |_| keys.set_visible_child_name(if is_pin(&keys) {
-            LETTERS_VIEW
-        } else {
-            PIN_VIEW
-        })
-    ));
-    keys.connect_visible_child_name_notify(move |keys| {
-        view.set_label(if is_pin(keys) { "abc" } else { "PIN" });
-    });
-    let keys = adw::Clamp::builder()
-        .maximum_size(1100)
-        .tightening_threshold(1100)
-        .css_classes(["keys"])
-        .child(&keys)
-        .build();
-    ui.keys.set_child(Some(&keys));
+        #[strong]
+        room,
+        move || {
+            let keys = keyboard::new(glib::clone!(
+                #[strong]
+                ui,
+                move |press| ui.press(press)
+            ));
+            let is_pin = |keys: &gtk::Stack| keys.visible_child_name().as_deref() == Some(PIN_VIEW);
+            view.connect_clicked(glib::clone!(
+                #[weak]
+                keys,
+                move |_| keys.set_visible_child_name(if is_pin(&keys) {
+                    LETTERS_VIEW
+                } else {
+                    PIN_VIEW
+                })
+            ));
+            keys.connect_visible_child_name_notify(glib::clone!(
+                #[strong]
+                view,
+                move |keys| view.set_label(if is_pin(keys) { "abc" } else { "PIN" })
+            ));
+            let keys = adw::Clamp::builder()
+                .maximum_size(1100)
+                .tightening_threshold(1100)
+                .css_classes(["keys"])
+                .height_request(room.height_request())
+                .child(&keys)
+                .build();
+            ui.keys.set_child(Some(&keys));
+        }
+    );
     // Without a touchscreen, the button opens it.
-    let seat =
-        gdk::prelude::DisplayExt::default_seat(&gtk::prelude::WidgetExt::display(&ui.window));
-    if seat.is_some_and(|s| s.capabilities().contains(gdk::SeatCapabilities::TOUCH)) {
+    let display = gtk::prelude::WidgetExt::display(&ui.window);
+    let seat = gdk::prelude::DisplayExt::default_seat(&display);
+    let touch = seat.is_some_and(|s| s.capabilities().contains(gdk::SeatCapabilities::TOUCH));
+    if touch {
+        add_keyboard();
         ui.keys.set_reveal_child(true);
     }
+    // Not an `adw::Breakpoint`: it hides the content for a moment, which takes the focus.
+    let fit = glib::clone!(
+        #[strong(rename_to = keys)]
+        ui.keys,
+        move |height| {
+            // Four rows of 48 or 60 pixels, and a margin.
+            let keyboard = if height < 700 { 200 } else { 248 };
+            room.set_height_request(keyboard);
+            for revealer in [&keys, &lift] {
+                if let Some(child) = revealer.child() {
+                    child.set_height_request(keyboard);
+                }
+            }
+            let (picture, time) = match height - keyboard {
+                ..500 => (72, "small"),
+                500..600 => (128, "medium"),
+                600..1000 => (160, "medium"),
+                _ => (160, "large"),
+            };
+            for avatar in &avatars {
+                resize_avatar(avatar, picture);
+            }
+            clock.set_css_classes(&["clock", "numeric", time]);
+        }
+    );
+    // Cage makes the window as large as the screen. Knowing it now spares the first frame a new layout.
+    let screen = display.monitors().item(0);
+    if let Some(screen) = screen.and_downcast::<gdk::Monitor>() {
+        fit(screen.geometry().height());
+    }
+    ui.window.connect_realize(glib::clone!(
+        #[strong]
+        ui,
+        move |window| {
+            let Some(surface) = window.surface() else {
+                return;
+            };
+            let fit = fit.clone();
+            surface.connect_height_notify(move |surface| fit(surface.height()));
+            let (ui, add_keyboard) = (ui.clone(), add_keyboard.clone());
+            let first = Cell::new(true);
+            surface.connect_layout(move |_, _, _| {
+                if !first.take() {
+                    return;
+                }
+                // Before the carousel has a size, it would stop at the first user and report them as chosen.
+                if let Some(face) = ui.faces.get(ui.selected.get()) {
+                    ui.carousel.scroll_to(face, false);
+                }
+                // A closed keyboard can wait until the rest is on screen.
+                if ui.keys.child().is_none() {
+                    glib::idle_add_local_once(add_keyboard.clone());
+                }
+            });
+        }
+    ));
 
+    // What PAM nearly always asks. Typing works right away, before it did.
+    ui.set_prompt("Password");
+    ui.entry.grab_focus();
     ui.window.present();
     if ui.sessions.is_empty() {
         ui.show("No desktop session is installed.");
@@ -482,8 +568,13 @@ impl Ui {
 
     /// Makes everyone but the user in the middle faint and smaller.
     fn fade(&self) {
+        let position = match self.carousel.width() {
+            // It hasn't scrolled to the chosen user yet.
+            0 => self.selected.get() as f64,
+            _ => self.carousel.position(),
+        };
         for (i, face) in self.faces.iter().enumerate() {
-            let distance = (i as f64 - self.carousel.position()).abs().min(1.0);
+            let distance = (i as f64 - position).abs().min(1.0);
             face.set_opacity(1.0 - 0.45 * distance);
             if distance < 0.5 {
                 face.add_css_class("middle");
@@ -651,30 +742,44 @@ impl Ui {
     }
 
     /// Talks to greetd until PAM asks something, the login fails for good, or the session starts.
-    async fn converse(&self, mut answer: Option<String>) -> Result<(), Box<dyn Error>> {
+    async fn converse(&self, mut answer: Option<String>) -> Result<(), Error> {
         let Some(user) = self.selected_user() else {
             self.show("No user can log in here.");
             return Ok(());
         };
         let selected = self.selected.get();
-        let client = self.client().await?;
+        let mut early = None;
+        let known = self.client.borrow().clone();
+        let client = match (known, self.login.take()) {
+            (Some(client), _) => client,
+            (None, Some(login)) => {
+                let (client, name, reply) =
+                    wait(move || login.join().expect("the first login failed")).await?;
+                early = (name == user.name).then_some(reply);
+                client
+            }
+            (None, None) => wait(connect).await?,
+        };
+        self.client.replace(Some(client.clone()));
         let mut failed = false;
         loop {
             let confirmed = self.ready.take();
             let first = answer.is_none();
             let answered = answer.is_some() || confirmed;
-            let mut reply = match answer.take() {
-                Some(answer) => client.answer(Some(&answer)).await?,
-                None if confirmed => Reply::Success,
-                None => {
-                    // greetd refuses a new login while the last one, even a failed one, is there.
-                    client.cancel_session().await?;
-                    client.create_session(&user.name).await?
+            let greetd = client.clone();
+            let mut reply = match (answer.take(), early.take()) {
+                (Some(answer), _) => wait(move || greetd.answer(Some(&answer))).await?,
+                (None, _) if confirmed => Reply::Success,
+                (None, Some(reply)) => reply,
+                (None, None) => {
+                    let user = user.name.clone();
+                    wait(move || log_in(&greetd, &user)).await?
                 }
             };
             while let Reply::Notice(text) = reply {
                 self.show(&text);
-                reply = client.answer(None).await?;
+                let greetd = client.clone();
+                reply = wait(move || greetd.answer(None)).await?;
             }
             // Someone else was chosen meanwhile. `talk` starts over for them.
             if self.selected.get() != selected {
@@ -686,7 +791,7 @@ impl Ui {
                     self.ready.set(true);
                     return Ok(());
                 }
-                reply = self.start_session(&client, user).await?;
+                reply = self.start_session(client.clone(), user).await?;
             }
             match reply {
                 Reply::Question { text, secret } => {
@@ -714,16 +819,6 @@ impl Ui {
         }
     }
 
-    async fn client(&self) -> Result<Client, Box<dyn Error>> {
-        if let Some(client) = self.client.borrow().clone() {
-            return Ok(client);
-        }
-        let path = std::env::var("GREETD_SOCK").map_err(|_| "GREETD_SOCK isn't set")?;
-        let client = Client::connect(&path).await?;
-        self.client.replace(Some(client.clone()));
-        Ok(client)
-    }
-
     fn ask(&self, text: &str, secret: bool) {
         self.set_prompt(text);
         self.peek.set_active(!secret);
@@ -736,14 +831,15 @@ impl Ui {
         self.asking.set(true);
     }
 
-    async fn start_session(&self, client: &Client, user: &User) -> Result<Reply, Box<dyn Error>> {
+    async fn start_session(&self, greetd: Client, user: &User) -> Result<Reply, Error> {
         let Some(session) = self.sessions.get(self.session.selected() as usize) else {
             return Ok(Reply::Failure {
                 auth: false,
                 text: "no session is selected".to_owned(),
             });
         };
-        let reply = client.start_session(&session.cmd, &session.env()).await?;
+        let (cmd, env) = (session.cmd.clone(), session.env());
+        let reply = wait(move || greetd.start_session(&cmd, &env)).await?;
         if reply == Reply::Success {
             let mut state = self.state.borrow_mut();
             state.remember(&user.name, &session.id);
@@ -751,9 +847,7 @@ impl Ui {
                 eprintln!("can't save {}: {e}", self.state_path.display());
             }
             // greetd starts the session once the greeter is gone.
-            if let Some(app) = self.window.application() {
-                app.quit();
-            }
+            std::process::exit(0);
         }
         Ok(reply)
     }
@@ -858,13 +952,39 @@ fn row() -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, 12)
 }
 
+/// The first letter of a name, in a circle. Looks like an `adw::Avatar`, which takes far longer to make.
+fn avatar(name: &str) -> gtk::Label {
+    let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let hash = name.bytes().fold(5381, |hash: u32, byte| {
+        hash.wrapping_mul(33).wrapping_add(byte as i8 as u32)
+    });
+    gtk::Label::builder()
+        .label(initial)
+        .css_name("avatar")
+        .css_classes([format!("color{}", hash % 14 + 1)])
+        .halign(gtk::Align::Center)
+        .build()
+}
+
+fn resize_avatar(avatar: &gtk::Label, size: i32) {
+    avatar.set_size_request(size, size);
+    avatar.set_margin_top(size / 10);
+    // The letter fills the square inside the circle, with some room around it.
+    let side = f64::from(size);
+    let letter = side / std::f64::consts::SQRT_2 - (side * 0.4 - 5.0);
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrSize::new_size_absolute(
+        (letter * f64::from(pango::SCALE)) as i32,
+    ));
+    avatar.set_attributes(Some(&attributes));
+}
+
 /// A user's picture and name.
-fn face(user: &User) -> (gtk::Button, adw::Avatar) {
-    // With only the username, the picture shows its first letter as a capital.
-    let avatar = adw::Avatar::new(160, Some(&user.name), true);
+fn face(user: &User) -> (gtk::Button, gtk::Label) {
+    let avatar = avatar(&user.name);
     let label = gtk::Label::builder()
         .label(&user.label)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .ellipsize(pango::EllipsizeMode::End)
         // The width comes from style.css, or one long name would widen every slot.
         .max_width_chars(1)
         .build();

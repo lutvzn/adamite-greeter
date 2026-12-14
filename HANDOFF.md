@@ -1,7 +1,7 @@
 # adamite-greeter: handoff
 
-Status on 2026-12-13: the "Must have" list is built and works in a container with real greetd, PAM
-and Cage. It hasn't run in a VM or on real hardware yet. See "Tests it has to pass".
+Status on 2026-12-14: the "Must have" list is built and works in a container and in a VM, with real
+greetd, PAM and Cage. It hasn't run on real hardware yet. See "Tests it has to pass".
 
 adamite-greeter is a graphical, touch-friendly login window for [Adamite](https://github.com/lutvzn/adamite).
 It runs on [greetd](https://git.sr.ht/~kennylevinsen/greetd), which does the actual logging in.
@@ -92,15 +92,18 @@ Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic log
 
 ## Cage and the touch keyboard
 
-- `data/adamite-greeter-session` sets the scale, then becomes the greeter. It uses phoc's rule, which
-  gives 2 for a 7-inch 1080p screen and 1 for a 27-inch 4K monitor, if the screen reports its real size.
-  The layout and the keyboard work at both. A test checks the rule. A screen plugged in later stays at 1.
+- `data/adamite-greeter-session` starts Cage and the greeter at the same time. Inside Cage,
+  `data/adamite-greeter-screen` sets the scale and tells the greeter the display's name. It uses phoc's
+  rule, which gives 2 for a 7-inch 1080p screen and 1 for a 27-inch 4K monitor, if the screen reports its
+  real size. The layout and the keyboard work at both. A test checks the rule. A screen plugged in later
+  stays at 1.
 - Start Cage with `-m last`. By default it stretches the window across all screens (checked in its
   source). With it, only one screen is used and the others stay off (checked).
 - Start it with `-s`, or Ctrl+Alt+F2 doesn't reach a text login. That's the only shortcut Cage has
   (checked in its source). Escape also quits it in debug builds, but not in Fedora's (checked).
-- Cage ends when the greeter and everything the greeter started have ended. Anything left running in the
-  background keeps it open with a black screen (checked), so the launcher must not start any.
+- Cage ends when `adamite-greeter-screen` has, and that ends when the greeter has, because nobody reads
+  its output any more. If Cage ends first, so does the greeter. greetd's stop signal only reaches the
+  launcher, which passes it on (all checked).
 - Cage only reports touch when there's a touchscreen (checked in its source). The greeter uses that to
   decide whether the keyboard starts open.
 - Unlike phoc, Cage doesn't turn the picture on screens built in sideways (checked in its source). The
@@ -117,7 +120,47 @@ Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic log
   The bubble must ignore touch and the pointer, or Cage stops sending the finger to the key once it slides
   onto the bubble (checked).
 
-Not tested yet: real touch input, two thumbs at once, and real graphics hardware.
+Touch works in a VM with a pretend touchscreen: typing with two overlapping fingers, accents and swiping
+(checked). Not tested yet: a real touchscreen and real graphics hardware.
+
+## Starting fast
+
+Measured on 2026-12-14 on a 2023 laptop, without a real screen. `./bench.sh` repeats the new ones.
+
+| From greetd starting the launcher to the first picture | Before | Now |
+|---|---|---|
+| Everything in memory | 522 ms | 65 ms |
+| Nothing in memory, as after turning the computer on | 1164 ms | 178 ms |
+| A whole boot in a VM, from greetd starting, with its own login | 1.9 s | 0.5 s |
+
+What made the difference, largest first:
+
+- **No graphics card.** Drawing this window takes a few milliseconds, but loading the drivers took over
+  100 in the greeter (`GSK_RENDERER=cairo`) and 50 in Cage, or 260 from the disk (`WLR_RENDERER=pixman`).
+  The price: GTK then redraws the whole window for every change, a bug it has with two buffers (checked in
+  its source). A key shows up about 8 ms later. Sliding still reaches 120 pictures a second, except for the
+  power menu's fade on a 4K screen, with about 94.
+- **Cage only does this if all connected screens are on one card.** Otherwise the picture would have to go
+  from one card to the other without a driver, and many can't show that. NVIDIA is the case to fear. Then
+  the launcher leaves Cage alone, which takes about 50 ms more, or 260 from the disk. With one card it
+  also hides the others from Cage, so a monitor plugged into those during the login stays off.
+- **No other programs.** GTK started the desktop portal, gvfs, dconf and the accessibility bus, and would
+  wait up to 25 s for a portal that hangs. All are off now.
+- **Cage and the greeter start together.** The greeter loads its libraries, the users and the sessions, and
+  begins the last user's login, while Cage starts.
+- **A small style sheet.** Reading all of libadwaita's took 35 ms. `src/adwaita.css` has the 156 of its rules
+  that can apply here, from version 1.10. `GTK_THEME` names a theme that doesn't exist, which stops
+  libadwaita from loading its own.
+- **The first picture is final.** The window is laid out for the screen's size before it opens. The touch
+  keyboard is made right after that picture, or before it if there's a touchscreen.
+- Smaller ones: simple pictures instead of `adw::Avatar`, no font hinting, and naming the dot that hides
+  the password, which GTK otherwise looks for in several fonts.
+
+**The accessibility bus is off**, so a screen reader can't read the window. None could be started here
+anyway, and every control still has its name. Take out `GTK_A11Y=none` when that changes. It costs 16 ms.
+
+Not worth it: loading the fonts early (1 ms), reading the libraries ahead (no gain), and starting before
+Plymouth ends, which greetd's service decides.
 
 ## Talking to greetd
 
@@ -171,8 +214,10 @@ podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w \
     sh -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'
 ```
 
-To install: `target/release/adamite-greeter` and `data/adamite-greeter-session` go in `/usr/bin`. They need
-`cage`, `wlr-randr` and `awk`.
+- `./bench.sh` measures the speed, in the same container, and fails if the greeter got slow.
+
+To install: `target/release/adamite-greeter`, `data/adamite-greeter-session` and `data/adamite-greeter-screen`
+go in `/usr/bin`. They need `cage`, `wlr-randr` and `awk`.
 
 | File | Job |
 |---|---|
@@ -182,7 +227,11 @@ To install: `target/release/adamite-greeter` and `data/adamite-greeter-session` 
 | `src/greetd.rs` | greetd's protocol |
 | `src/sessions.rs`, `src/users.rs` | What can be chosen |
 | `src/state.rs` | The last choices, in `~greetd/.local/share/adamite-greeter/state.json` |
-| `data/adamite-greeter-session` | What Cage runs: sets the scale, then starts the greeter |
+| `src/style.css`, `src/adwaita.css` | The look: our own, and the part of libadwaita's that is needed |
+| `data/adamite-greeter-session` | What greetd runs: starts Cage and the greeter, set up to be fast |
+| `data/adamite-greeter-screen` | What Cage runs: sets the scale and tells the greeter the display |
+| `tests/launcher.rs` | Tests for these two scripts |
+| `bench.sh`, `bench.py` | The speed test |
 | `pretend-status.py` | The battery and Wi-Fi in `try.sh`, which has no real ones |
 | `data/desktops/` | Desktop logos, built into the program. `SOURCES.md` has their licenses |
 
@@ -211,10 +260,9 @@ To install: `target/release/adamite-greeter` and `data/adamite-greeter-session` 
 - greetd's account on Fedora is `greetd`, with its home in `/var/lib/greetd` (checked).
 - The image empties `/var` as its last build step, so the state folder needs a `tmpfiles.d` entry.
   tuigreet used `d /var/lib/greetd 0750 greetd greetd -`.
-- greetd's configuration is `/etc/greetd/config.toml`. The command will be roughly
-  `cage -s -m last -- adamite-greeter-session`, as user `greetd` on virtual terminal 1. Cage exits along
-  with the greeter (checked).
-- Switching to a text login with Ctrl+Alt+F2 has to be tested under Cage.
+- greetd's configuration is `/etc/greetd/config.toml`. The command is
+  `adamite-greeter-session`, as user `greetd` on virtual terminal 1 (checked in a VM).
+- Switching to a text login with Ctrl+Alt+F2 and back works (checked in a VM).
 - `/etc/pam.d/greetd` on Fedora already calls `pam_oo7`, which unlocks the keyring with the login
   password (checked). greetd with tuigreet worked in the VM with the keyring, SELinux and all three
   desktops.
@@ -245,8 +293,12 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
 
 1 and 2 pass. 3 works. In a container with real greetd and PAM these also worked: a wrong password and
 then the right one, an expired password, picking another user, logging in with only the touch keyboard
-(by clicking), and remembering the last user and session. 4 and 5 are
-still to do.
+(by clicking), and remembering the last user and session.
+
+Part of 4 passed on 2026-12-14, in a VM started from Adamite's container image with SELinux enforcing:
+logging in with a keyboard and with only a pretend touchscreen, the text login, restarting greetd, two
+graphics cards, and no SELinux denials. An installed system, Secure Boot, the keyring and the three real
+desktops are still to do, and so is 5.
 
 1. **Protocol:** automated tests against a fake greetd socket, covering split replies, several
    questions, an expired password, errors and a closed connection.

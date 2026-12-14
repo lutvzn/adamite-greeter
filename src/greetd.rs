@@ -1,13 +1,16 @@
 //! The greetd-ipc(7) protocol. Nothing here may print a request: they carry passwords.
 
-use std::error::Error;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 
-use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 use serde_json::{Value, json};
 
 /// greetd itself can't pass on a PAM message longer than 10 KiB.
 const MAX_REPLY: usize = 64 * 1024;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
@@ -25,74 +28,47 @@ pub enum Reply {
     },
 }
 
+/// Waits for greetd in every call, so never use it on the thread that draws.
 #[derive(Clone)]
-pub struct Client(gio::SocketConnection);
+pub struct Client(Arc<UnixStream>);
 
 impl Client {
-    pub async fn connect(path: &str) -> Result<Self, glib::Error> {
-        let address = gio::UnixSocketAddress::new(std::path::Path::new(path));
-        let connection = gio::SocketClient::new().connect_future(&address).await?;
-        Ok(Self(connection))
+    pub fn connect(path: &str) -> Result<Self, Error> {
+        Ok(Self(Arc::new(UnixStream::connect(path)?)))
     }
 
-    pub async fn create_session(&self, username: &str) -> Result<Reply, Box<dyn Error>> {
+    pub fn create_session(&self, username: &str) -> Result<Reply, Error> {
         self.request(json!({"type": "create_session", "username": username}))
-            .await
     }
 
-    pub async fn answer(&self, response: Option<&str>) -> Result<Reply, Box<dyn Error>> {
+    pub fn answer(&self, response: Option<&str>) -> Result<Reply, Error> {
         self.request(json!({"type": "post_auth_message_response", "response": response}))
-            .await
     }
 
-    pub async fn start_session(
-        &self,
-        cmd: &[String],
-        env: &[String],
-    ) -> Result<Reply, Box<dyn Error>> {
+    pub fn start_session(&self, cmd: &[String], env: &[String]) -> Result<Reply, Error> {
         self.request(json!({"type": "start_session", "cmd": quote(cmd), "env": env}))
-            .await
     }
 
-    pub async fn cancel_session(&self) -> Result<Reply, Box<dyn Error>> {
-        self.request(json!({"type": "cancel_session"})).await
+    pub fn cancel_session(&self) -> Result<Reply, Error> {
+        self.request(json!({"type": "cancel_session"}))
     }
 
-    async fn request(&self, request: Value) -> Result<Reply, Box<dyn Error>> {
+    fn request(&self, request: Value) -> Result<Reply, Error> {
         let body = request.to_string();
         let mut message = u32::try_from(body.len())?.to_ne_bytes().to_vec();
         message.extend_from_slice(body.as_bytes());
-        let (_, _, error) = self
-            .0
-            .output_stream()
-            .write_all_future(message, glib::Priority::DEFAULT)
-            .await
-            .map_err(|(_, e)| e)?;
-        if let Some(error) = error {
-            return Err(error.into());
-        }
+        let mut stream = &*self.0;
+        stream.write_all(&message)?;
 
-        let length = self.read(4).await?;
-        let length = u32::from_ne_bytes(length.as_slice().try_into()?) as usize;
+        let mut length = [0; 4];
+        stream.read_exact(&mut length)?;
+        let length = u32::from_ne_bytes(length) as usize;
         if length > MAX_REPLY {
             return Err(format!("greetd announced a reply of {length} bytes").into());
         }
-        parse(&self.read(length).await?)
-    }
-
-    /// Reads exactly `length` bytes, however many pieces they arrive in.
-    async fn read(&self, length: usize) -> Result<Vec<u8>, Box<dyn Error>> {
-        let (data, count, error) = self
-            .0
-            .input_stream()
-            .read_all_future(vec![0; length], glib::Priority::DEFAULT)
-            .await
-            .map_err(|(_, e)| e)?;
-        match error {
-            Some(error) => Err(error.into()),
-            None if count < length => Err("greetd closed the connection".into()),
-            None => Ok(data),
-        }
+        let mut reply = vec![0; length];
+        stream.read_exact(&mut reply)?;
+        parse(&reply)
     }
 }
 
@@ -103,7 +79,7 @@ fn quote(cmd: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn parse(data: &[u8]) -> Result<Reply, Box<dyn Error>> {
+fn parse(data: &[u8]) -> Result<Reply, Error> {
     let reply: Value = serde_json::from_slice(data)?;
     let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
     match reply["type"].as_str() {
@@ -131,8 +107,7 @@ fn parse(data: &[u8]) -> Result<Reply, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::thread::{self, JoinHandle};
 
     fn receive(stream: &mut UnixStream) -> Value {
@@ -152,11 +127,7 @@ mod tests {
 
     /// Runs `client` against a fake greetd that sends one raw reply per request, one byte at a
     /// time, then hangs up. Returns the requests it got.
-    fn with_greetd<F: Future<Output = ()>>(
-        name: &str,
-        replies: Vec<Vec<u8>>,
-        client: impl FnOnce(String) -> F,
-    ) -> Vec<Value> {
+    fn with_greetd(name: &str, replies: Vec<Vec<u8>>, client: impl FnOnce(Client)) -> Vec<Value> {
         let path = std::env::temp_dir().join(format!("greetd-{}-{name}", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
         let server: JoinHandle<Vec<Value>> = thread::spawn(move || {
@@ -171,10 +142,7 @@ mod tests {
             }
             requests
         });
-        let context = glib::MainContext::new();
-        context
-            .with_thread_default(|| context.block_on(client(path.to_str().unwrap().to_owned())))
-            .unwrap();
+        client(Client::connect(path.to_str().unwrap()).unwrap());
         std::fs::remove_file(&path).unwrap();
         server.join().unwrap()
     }
@@ -201,28 +169,21 @@ mod tests {
             success(),
             success(),
         ];
-        let requests = with_greetd("questions", replies, |path| async move {
-            let c = Client::connect(&path).await.unwrap();
+        let requests = with_greetd("questions", replies, |c| {
             assert_eq!(
-                c.create_session("ana").await.unwrap(),
+                c.create_session("ana").unwrap(),
                 question("Password:", true)
             );
             assert_eq!(
-                c.answer(Some("old")).await.unwrap(),
+                c.answer(Some("old")).unwrap(),
                 Reply::Notice("Your password has expired — change it.".into())
             );
-            assert_eq!(
-                c.answer(None).await.unwrap(),
-                question("New password:", true)
-            );
-            assert_eq!(
-                c.answer(Some("new")).await.unwrap(),
-                question("7 + 2:", false)
-            );
-            assert_eq!(c.answer(Some("9")).await.unwrap(), Reply::Success);
+            assert_eq!(c.answer(None).unwrap(), question("New password:", true));
+            assert_eq!(c.answer(Some("new")).unwrap(), question("7 + 2:", false));
+            assert_eq!(c.answer(Some("9")).unwrap(), Reply::Success);
             let cmd = ["run me".to_owned(), "$(id)".to_owned()];
             let env = ["XDG_SESSION_TYPE=wayland".to_owned()];
-            assert_eq!(c.start_session(&cmd, &env).await.unwrap(), Reply::Success);
+            assert_eq!(c.start_session(&cmd, &env).unwrap(), Reply::Success);
         });
         assert_eq!(
             requests[0],
@@ -244,15 +205,14 @@ mod tests {
             message(json!({"type": "success"})),
             error("error"),
         ];
-        with_greetd("errors", replies, |path| async move {
-            let c = Client::connect(&path).await.unwrap();
+        with_greetd("errors", replies, |c| {
             let failure = |auth| Reply::Failure {
                 auth,
                 text: "AUTH_ERR".into(),
             };
-            assert_eq!(c.answer(Some("wrong")).await.unwrap(), failure(true));
-            assert_eq!(c.cancel_session().await.unwrap(), Reply::Success);
-            assert_eq!(c.create_session("ana").await.unwrap(), failure(false));
+            assert_eq!(c.answer(Some("wrong")).unwrap(), failure(true));
+            assert_eq!(c.cancel_session().unwrap(), Reply::Success);
+            assert_eq!(c.create_session("ana").unwrap(), failure(false));
         });
     }
 
@@ -269,9 +229,8 @@ mod tests {
             ("unknown", message(json!({"type": "surprise"}))),
             ("not-an-object", message(json!([1, 2]))),
         ] {
-            with_greetd(name, vec![reply], |path| async move {
-                let c = Client::connect(&path).await.unwrap();
-                assert!(c.cancel_session().await.is_err(), "{name}");
+            with_greetd(name, vec![reply], |c| {
+                assert!(c.cancel_session().is_err(), "{name}");
             });
         }
     }

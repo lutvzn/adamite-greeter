@@ -1,19 +1,39 @@
 #!/bin/sh
-# What Cage runs: sets the scale, then becomes the greeter. Cage ends when the greeter does.
-# Cage shows everything at scale 1, far too small on a 7-inch screen. This is phoc's rule: a step for
-# every 180 DPI, with at least 540 pixels of height left. Some screens report only their shape as their
-# size, so those are skipped.
-# shortcut: a screen plugged in later stays at 1. Run this again on changes if a dense one needs more.
-wlr-randr | awk '
-    /^[^ ]/ { name = $1; mm = 0 }
-    /Physical size:/ && !/ (16x(9|10)|160x(90|100)|1600x(900|1000)) mm/ { split($3, size, "x"); mm = size[2] }
-    /current/ && mm > 0 {
-        split($1, mode, "x")
-        steps = mode[2] * 25.4 / mm / 180
-        scale = int(steps) + (steps > int(steps))
-        most = int(mode[2] / 540)
-        if (scale > most) scale = most
-        if (scale > 1) print name, scale
-    }' |
-while read -r name scale; do wlr-randr --output "$name" --scale "$scale"; done
-exec adamite-greeter
+# What greetd runs.
+
+# The greeter draws without the graphics card, so Cage doesn't need its driver either, and loading that takes
+# longer than everything else. But a screen on a second card can't show such a picture. So only do this if
+# all connected screens are on one card, and leave the others alone.
+cards=
+for status in /sys/class/drm/card*-*/status; do
+    state=
+    read -r state 2>/dev/null <"$status"
+    [ "$state" = connected ] || continue
+    card=${status#/sys/class/drm/}
+    card=${card%%-*}
+    case " $cards " in *" $card "*) ;; *) cards="$cards $card" ;; esac
+done
+case $cards in
+    " card"*" card"* | "") ;;
+    *) export WLR_RENDERER=pixman WLR_DRM_DEVICES="/dev/dri/${cards# }" ;;
+esac
+# GTK would otherwise:
+# - ask the desktop portal for settings, which starts it and several other programs, and wait up to 25 s
+export GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1
+# - start dconf to read settings that nobody changes for this user
+export GSETTINGS_BACKEND=memory
+# - start gvfs, for opening files over the network
+export GIO_USE_VFS=local
+# - start the accessibility bus. Take this out once the login screen can start a screen reader.
+export GTK_A11Y=none
+# - load a graphics driver, which takes longer than drawing this window without one
+export GSK_RENDERER=cairo
+# - read two complete themes. src/adwaita.css has the part that is needed.
+export GTK_THEME=Adwaita-empty
+# Both start at once, and this ends when both have ended. Cage needs -s for the switch to a text login with
+# Ctrl+Alt+F2, and -m last to use one screen instead of stretching the window over all of them.
+cage -s -m last -- adamite-greeter-screen | adamite-greeter &
+# greetd only stops this script. Without the greeter, Cage ends by itself, and the second wait is for that.
+trap 'kill $!' TERM
+wait
+wait
