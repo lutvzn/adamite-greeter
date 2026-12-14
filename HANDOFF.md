@@ -1,7 +1,8 @@
 # adamite-greeter: handoff
 
 Status on 2026-12-14: the "Must have" list is built and works in a container and in a VM, with real
-greetd, PAM and Cage. It hasn't run on real hardware yet. See "Tests it has to pass".
+greetd, PAM and Cage, also installed from an Adamite ISO. It hasn't run on real hardware yet. See "Tests it
+has to pass".
 
 adamite-greeter is a graphical, touch-friendly login window for [Adamite](https://github.com/lutvzn/adamite).
 It runs on [greetd](https://git.sr.ht/~kennylevinsen/greetd), which does the actual logging in.
@@ -266,18 +267,25 @@ from libadwaita) and the logos in `data/desktops/`.
 ## Fitting into Adamite
 
 - greetd's account on Fedora is `greetd`, with its home in `/var/lib/greetd` (checked).
-- The image empties `/var` as its last build step, so the state folder needs a `tmpfiles.d` entry.
-  tuigreet used `d /var/lib/greetd 0750 greetd greetd -`.
-- greetd's configuration is `/etc/greetd/config.toml`. The command is
-  `adamite-greeter-session`, as user `greetd` on virtual terminal 1 (checked in a VM).
+- The image empties `/var` as its last build step, so the package has a `tmpfiles.d` entry for the state
+  folder.
+- greetd's configuration is `/etc/greetd/config.toml`, and comes from Adamite. The command is
+  `systemd-cat -t adamite-greeter adamite-greeter-session`, as user `greetd` on virtual terminal 1. So if the
+  window doesn't open, `journalctl -b -t adamite-greeter` says why (checked).
+- greetd loads `/etc/profile` before the greeter, which takes about 35 ms (checked). Don't turn that off with
+  `source_profile`: it would also be off for the sessions, and they get the paths for Nix and Homebrew from
+  it.
+- greetd gives up when the greeter fails five times in a row. Adamite then opens a text login on the same
+  screen (checked).
 - Switching to a text login with Ctrl+Alt+F2 and back works (checked in a VM).
 - `/etc/pam.d/greetd` on Fedora already calls `pam_oo7`, which unlocks the keyring with the login
   password (checked). greetd with tuigreet worked in the VM with the keyring, SELinux and all three
   desktops.
-- `greetd-selinux` has to be installed along with greetd.
-- Packaging comes later: a signed RPM from [adamite-pkgs](https://github.com/lutvzn/adamite-pkgs),
-  built from a pinned release.
-- The image isn't switched to this greeter until it passes the tests below.
+- `greetd-selinux` has to be installed along with greetd. The package requires both.
+- It's a signed RPM from [adamite-pkgs](https://github.com/lutvzn/packages), built from a pinned release. The
+  README there says how to make a new version.
+- Only Adamite's experimental image uses it. The normal one keeps Plasma's login screen, so people can still
+  switch between it and Anatase.
 
 ## Fingerprint login (second version)
 
@@ -303,10 +311,8 @@ To find out which one a device has: `lsusb | grep -iE '1c7a|2808'`.
 then the right one, an expired password, picking another user, logging in with only the touch keyboard
 (by clicking), and remembering the last user and session.
 
-Part of 4 passed on 2026-12-14, in a VM started from Adamite's container image with SELinux enforcing:
-logging in with a keyboard and with only a pretend touchscreen, the text login, restarting greetd, two
-graphics cards, and no SELinux denials. An installed system, Secure Boot, the keyring and the three real
-desktops are still to do, and so is 5.
+4 passed on 2026-12-14, in a VM installed from an ISO with this greeter, with an encrypted disk, Secure Boot
+and SELinux enforcing. Earlier VM tests also covered two graphics cards. 5 is still to do.
 
 1. **Protocol:** automated tests against a fake greetd socket, covering split replies, several
    questions, an expired password, errors and a closed connection.
