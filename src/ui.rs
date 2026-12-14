@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::greetd::{Client, Reply};
-use crate::keyboard::{self, Press};
+use crate::keyboard::{self, LETTERS_VIEW, PIN_VIEW, Press};
 use crate::sessions::{self, Session};
 use crate::state::State;
 use crate::status;
@@ -129,6 +129,9 @@ pub fn open(app: &adw::Application) {
     let message = gtk::Label::builder()
         .justify(gtk::Justification::Center)
         .wrap(true)
+        // Stays clear of the buttons on top of the keyboard on a 7-inch screen.
+        .margin_start(190)
+        .margin_end(190)
         .build();
 
     let form = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -177,22 +180,43 @@ pub fn open(app: &adw::Application) {
         .transition_type(gtk::RevealerTransitionType::SlideUp)
         .valign(gtk::Align::End)
         .build();
-    let keyboard = corner_button("input-keyboard-symbolic", "Keyboard");
-    keyboard.set_halign(gtk::Align::End);
-    keyboard.set_valign(gtk::Align::End);
-    keyboard.set_margin_end(12);
-    keyboard.set_margin_bottom(12);
-    // The open keyboard covers the button, and has its own key to close it.
-    keys.bind_property("reveal-child", &keyboard, "visible")
-        .invert_boolean()
+    // Grows along with the keyboard, under the button, so the button rides on top of it.
+    let lift = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .child(&gtk::Box::new(gtk::Orientation::Vertical, 0))
+        .build();
+    keys.bind_property("reveal-child", &lift, "reveal-child")
         .sync_create()
         .build();
-    // Keeps the keyboard's room free while it's closed, so nothing moves when it opens.
-    let room = gtk::Overlay::builder().child(&keyboard).build();
-    room.add_overlay(&keys);
-    let screen = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    screen.append(&scroll);
-    screen.append(&room);
+    let keyboard = corner_button("input-keyboard-symbolic", "Keyboard");
+    // Switches the open keyboard between letters and the PIN pad.
+    let view = gtk::Button::builder()
+        .label("PIN")
+        .css_classes(["corner"])
+        .focus_on_click(false)
+        .build();
+    keys.bind_property("reveal-child", &view, "visible")
+        .sync_create()
+        .build();
+    let on_top = row();
+    on_top.set_halign(gtk::Align::End);
+    on_top.set_margin_end(12);
+    on_top.set_margin_bottom(12);
+    on_top.append(&view);
+    on_top.append(&keyboard);
+    let corner = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    corner.set_halign(gtk::Align::End);
+    corner.set_valign(gtk::Align::End);
+    corner.append(&on_top);
+    corner.append(&lift);
+    // Keeps the keyboard's room free while it's closed, so the rest doesn't move when it opens.
+    let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let below = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    below.append(&scroll);
+    below.append(&room);
+    let screen = gtk::Overlay::builder().child(&below).build();
+    screen.add_overlay(&corner);
+    screen.add_overlay(&keys);
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -208,14 +232,16 @@ pub fn open(app: &adw::Application) {
             let Some(surface) = window.surface() else {
                 return;
             };
-            let (avatars, clock, room, keys) =
-                (avatars.clone(), clock.clone(), room.clone(), keys.clone());
+            let (avatars, clock, room) = (avatars.clone(), clock.clone(), room.clone());
+            let (keys, lift) = (keys.clone(), lift.clone());
             surface.connect_height_notify(move |surface| {
                 // Four rows of 48 or 60 pixels, and a margin.
                 let keyboard = if surface.height() < 700 { 200 } else { 248 };
                 room.set_height_request(keyboard);
-                if let Some(keys) = keys.child() {
-                    keys.set_height_request(keyboard);
+                for revealer in [&keys, &lift] {
+                    if let Some(child) = revealer.child() {
+                        child.set_height_request(keyboard);
+                    }
                 }
                 let (picture, time) = match surface.height() - keyboard {
                     ..500 => (72, "small"),
@@ -365,11 +391,7 @@ pub fn open(app: &adw::Application) {
     keyboard.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        move |_| {
-            // The button disappears, so it can't keep the focus.
-            ui.focus_answer();
-            ui.keys.set_reveal_child(true);
-        }
+        move |_| ui.keys.set_reveal_child(!ui.keys.reveals_child())
     ));
     let touch = gtk::GestureClick::builder()
         .touch_only(true)
@@ -392,6 +414,19 @@ pub fn open(app: &adw::Application) {
         ui,
         move |press| ui.press(press)
     ));
+    let is_pin = |keys: &gtk::Stack| keys.visible_child_name().as_deref() == Some(PIN_VIEW);
+    view.connect_clicked(glib::clone!(
+        #[weak]
+        keys,
+        move |_| keys.set_visible_child_name(if is_pin(&keys) {
+            LETTERS_VIEW
+        } else {
+            PIN_VIEW
+        })
+    ));
+    keys.connect_visible_child_name_notify(move |keys| {
+        view.set_label(if is_pin(keys) { "abc" } else { "PIN" });
+    });
     let keys = adw::Clamp::builder()
         .maximum_size(1100)
         .tightening_threshold(1100)
@@ -521,7 +556,6 @@ impl Ui {
         let entry = &self.entry;
         match press {
             Press::Enter => self.submit(),
-            Press::Hide => self.keys.set_reveal_child(false),
             // There's nothing to type for someone without a password.
             _ if !self.field.is_visible() => {}
             Press::Char(c) => {

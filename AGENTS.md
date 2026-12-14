@@ -43,7 +43,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 
 ## Cage and the touch keyboard
 
-- Opening or closing the keyboard must not move anything. The greeter always keeps its room free.
+- Opening or closing the keyboard must not move anything but its own button, which rides on top of it.
+  The greeter always keeps its room free.
 - Keys act when pressed, not when released, and have no gaps between them. Fast typing depends on it.
   Only choosing an accent waits for the release, and then it replaces the letter already typed.
 - The keyboard must reach every printable ASCII character. A test checks this.

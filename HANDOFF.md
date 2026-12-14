@@ -55,11 +55,12 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    Hyprland is the default. The list is in the top left and shows each desktop's logo. Session files
    don't name one, so the logos are built in, chosen by `DesktopNames`. Others get a plain screen icon.
 4. **Touch keyboard:** opens by itself if there's a touchscreen, or when a finger touches the password
-   box. A button in the bottom right opens it by hand, and a key on it closes it. It types every
-   printable ASCII character, with keys big enough for a 7-inch 1080p screen. Holding a letter shows its
-   accents, and sliding sideways picks one. Pressing shift twice locks it, and holding backspace repeats.
-   Nothing moves when it opens.
-   The PIN key switches to a pad with only numbers, until "abc" is pressed or the greeter ends.
+   box. A button in the bottom right opens and closes it, and rides on top of it. That's the only way to
+   close it, so the button must never be covered. Nothing else moves when it opens. The keys are laid out
+   as on a phone, reach every printable ASCII character and are big enough for a 7-inch 1080p screen.
+   Holding a letter shows its accents, and sliding sideways picks one. Pressing shift twice locks it, and
+   holding backspace repeats. The PIN button next to the keyboard button switches to a pad with only
+   numbers, until it's pressed again or the greeter ends.
 5. **Power:** one button opens an overlay with power off, restart, sleep and cancel. Choosing one acts
    at once, so cancel has the focus first. No extra rights beyond what logind and polkit already give
    the greeter's user.
@@ -107,7 +108,7 @@ Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic log
 - Scroll the carousel only once it has a size. Before that it sometimes stops at the first user and
   reports them as chosen, about 1 start in 8 (checked).
 - The keyboard is 200 pixels high, or 248 on a window at least 700 high. On the 7-inch screen a letter
-  is about 14 by 8 mm.
+  is about 15 by 8 mm.
 - Don't use `adw::Breakpoint` for the layout. It drops the focus when it applies (checked).
 - A `GtkButton` also acts when the finger lifts, so keys have their own gesture and leave `clicked`
   alone. With both, every key types twice (checked).

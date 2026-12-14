@@ -1,6 +1,6 @@
 //! The touch keyboard. It only says what was pressed: `ui.rs` does the typing.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,12 +14,15 @@ pub enum Press {
     Swap(char, char),
     Backspace,
     Enter,
-    Hide,
 }
+
+/// The names of the two children of the stack that `new` returns.
+pub const LETTERS_VIEW: &str = "letters";
+pub const PIN_VIEW: &str = "pin";
 
 const LETTERS: usize = 0;
 const SYMBOLS: usize = 1;
-/// Every page without and with shift, in rows of 10, 9 and 9 keys.
+/// Every page without and with shift, in rows of 10, 9 and 9 keys. The last two are beside the space bar.
 const PAGES: [[[&str; 3]; 2]; 2] = [
     [
         ["qwertyuiop", "asdfghjkl", "zxcvbnm,."],
@@ -50,7 +53,6 @@ const SHIFT: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z";
 const CAPS: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z M8 22 H16";
 const BACKSPACE: &str = "M9 5 H21 V19 H9 L3 12 Z M12 9 L17 15 M17 9 L12 15";
 const ENTER: &str = "M20 6 V13 H5 M9 9 L5 13 L9 17";
-const HIDE: &str = "M3 4 H21 V14 H3 Z M7 10.5 H17 M7 7.5 H17 M9 18 L12 21 L15 18";
 
 /// The letter itself and what holding it offers, or nothing.
 fn held(letter: char) -> Vec<char> {
@@ -125,7 +127,7 @@ struct Keyboard {
     state: Cell<State>,
     /// The keys that change with the page, with their row and their place in it.
     chars: RefCell<Vec<(gtk::Label, usize, usize)>>,
-    shifts: RefCell<Vec<gtk::Button>>,
+    shift: OnceCell<gtk::Button>,
     /// On the key that opens the symbols.
     page: gtk::Label,
     send: Box<dyn Fn(Press)>,
@@ -145,7 +147,7 @@ impl Keyboard {
         }
         self.page
             .set_text(if state.page == SYMBOLS { "abc" } else { "?123" });
-        for button in &*self.shifts.borrow() {
+        if let Some(button) = self.shift.get() {
             let caps = state.shift == Shift::Locked && state.page != SYMBOLS;
             button.set_child(Some(&icon(if caps { CAPS } else { SHIFT })));
             if state.shift == Shift::Off {
@@ -163,7 +165,7 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
     let keyboard = Rc::new(Keyboard {
         state: Cell::default(),
         chars: RefCell::default(),
-        shifts: RefCell::default(),
+        shift: OnceCell::new(),
         page: gtk::Label::default(),
         send: Box::new(send),
     });
@@ -174,7 +176,7 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
         .css_classes(["keyboard"])
         .build();
 
-    for (row, start, count) in [(0, 0, 10), (1, 1, 9), (2, 2, 9)] {
+    for (row, start, count) in [(0, 0, 10), (1, 1, 9), (2, 3, 9)] {
         for i in 0..count {
             let label = gtk::Label::new(None);
             let typed = Rc::new(Cell::new(' '));
@@ -195,42 +197,44 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
                 ),
             );
             hold(&keyboard, &button, typed, i < 5);
-            grid.attach(&button, start + 2 * i as i32, row as i32, 2, 1);
+            let (column, line) = match (row, i) {
+                (2, 7) => (3, 3),
+                (2, 8) => (15, 3),
+                _ => (start + 2 * i as i32, row as i32),
+            };
+            grid.attach(&button, column, line, 2, 1);
             keyboard.chars.borrow_mut().push((label, row, i));
         }
     }
 
     for (button, column, row, width) in [
-        (backspace(&keyboard), 20, 0, 2),
-        (enter(&keyboard), 19, 1, 3),
+        (backspace(&keyboard), 17, 2, 3),
+        (enter(&keyboard), 17, 3, 3),
         (
             action(&keyboard, &gtk::Label::new(None), "Space", Press::Char(' ')),
-            6,
+            5,
             3,
-            13,
+            10,
         ),
-        (hide(&keyboard), 19, 3, 3),
     ] {
         grid.attach(&button, column, row, width, 1);
     }
-    for column in [0, 20] {
-        let button = key(
-            &icon(SHIFT),
-            false,
-            glib::clone!(
-                #[strong]
-                keyboard,
-                move |presses| {
-                    let state = keyboard.state.get();
-                    keyboard.set(state.shift(presses == 2));
-                }
-            ),
-        );
-        button.add_css_class("dark");
-        button.update_property(&[gtk::accessible::Property::Label("Shift")]);
-        grid.attach(&button, column, 2, 2, 1);
-        keyboard.shifts.borrow_mut().push(button);
-    }
+    let shift = key(
+        &icon(SHIFT),
+        false,
+        glib::clone!(
+            #[strong]
+            keyboard,
+            move |presses| {
+                let state = keyboard.state.get();
+                keyboard.set(state.shift(presses == 2));
+            }
+        ),
+    );
+    shift.add_css_class("dark");
+    shift.update_property(&[gtk::accessible::Property::Label("Shift")]);
+    grid.attach(&shift, 0, 2, 3, 1);
+    let _ = keyboard.shift.set(shift);
     let symbols = key(
         &keyboard.page,
         false,
@@ -245,40 +249,13 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
     keyboard.refresh();
 
     let stack = gtk::Stack::new();
-    stack.add_child(&grid);
-    let letters = key(
-        &gtk::Label::new(Some("abc")),
-        false,
-        glib::clone!(
-            #[weak]
-            stack,
-            #[weak]
-            grid,
-            move |_| stack.set_visible_child(&grid)
-        ),
-    );
-    letters.add_css_class("dark");
-    let pad = pin_pad(&keyboard, &letters);
-    stack.add_child(&pad);
-    let pin = key(
-        &gtk::Label::new(Some("PIN")),
-        false,
-        glib::clone!(
-            #[weak]
-            stack,
-            #[weak]
-            pad,
-            move |_| stack.set_visible_child(&pad)
-        ),
-    );
-    pin.add_css_class("dark");
-    pin.update_property(&[gtk::accessible::Property::Label("PIN, only numbers")]);
-    grid.attach(&pin, 3, 3, 3, 1);
+    stack.add_named(&grid, Some(LETTERS_VIEW));
+    stack.add_named(&pin_pad(&keyboard), Some(PIN_VIEW));
     stack
 }
 
-/// Only numbers, in the order of a phone. `letters` is the key that goes back.
-fn pin_pad(keyboard: &Rc<Keyboard>, letters: &gtk::Button) -> adw::Clamp {
+/// Only numbers, in the order of a phone.
+fn pin_pad(keyboard: &Rc<Keyboard>) -> adw::Clamp {
     let grid = gtk::Grid::builder()
         .column_homogeneous(true)
         .row_homogeneous(true)
@@ -288,13 +265,11 @@ fn pin_pad(keyboard: &Rc<Keyboard>, letters: &gtk::Button) -> adw::Clamp {
         let name = digit.to_string();
         let label = gtk::Label::new(Some(&name));
         let button = action(keyboard, &label, &name, Press::Char(digit));
-        let i = if digit == '0' { 10 } else { i as i32 };
-        grid.attach(&button, i % 3, i / 3, 1, 1);
+        let (i, width) = if digit == '0' { (9, 3) } else { (i as i32, 1) };
+        grid.attach(&button, i % 3, i / 3, width, 1);
     }
-    grid.attach(&backspace(keyboard), 3, 0, 1, 1);
-    grid.attach(&enter(keyboard), 3, 1, 1, 2);
-    grid.attach(letters, 0, 3, 1, 1);
-    grid.attach(&hide(keyboard), 2, 3, 2, 1);
+    grid.attach(&backspace(keyboard), 3, 0, 1, 2);
+    grid.attach(&enter(keyboard), 3, 2, 1, 2);
     adw::Clamp::builder()
         .maximum_size(600)
         .tightening_threshold(600)
@@ -311,12 +286,6 @@ fn backspace(keyboard: &Rc<Keyboard>) -> gtk::Button {
 fn enter(keyboard: &Rc<Keyboard>) -> gtk::Button {
     let button = action(keyboard, &icon(ENTER), "Enter", Press::Enter);
     button.add_css_class("enter");
-    button
-}
-
-fn hide(keyboard: &Rc<Keyboard>) -> gtk::Button {
-    let button = action(keyboard, &icon(HIDE), "Close the keyboard", Press::Hide);
-    button.add_css_class("dark");
     button
 }
 
@@ -600,7 +569,7 @@ mod tests {
         for c in ' '..='~' {
             assert!(all.contains(c), "{c} is missing");
         }
-        for path in [SHIFT, CAPS, BACKSPACE, ENTER, HIDE] {
+        for path in [SHIFT, CAPS, BACKSPACE, ENTER] {
             assert!(gsk::Path::parse(path).is_ok(), "{path}");
         }
     }
