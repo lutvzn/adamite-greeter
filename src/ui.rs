@@ -4,13 +4,16 @@ use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::greetd::{Client, Reply};
+use crate::keyboard::{self, Press};
 use crate::sessions::{self, Session};
 use crate::state::State;
+use crate::status;
 use crate::users::{self, User};
 
 const SESSIONS: &str = "/usr/share/wayland-sessions";
@@ -21,6 +24,8 @@ struct Ui {
     carousel: adw::Carousel,
     /// One for each of `users`, in the same order.
     faces: Vec<gtk::Button>,
+    previous: gtk::Button,
+    next: gtk::Button,
     session: gtk::DropDown,
     /// Shows the question when the empty entry can't.
     prompt: gtk::Label,
@@ -30,6 +35,8 @@ struct Ui {
     peek: gtk::ToggleButton,
     submit: gtk::Button,
     message: gtk::Label,
+    /// The touch keyboard.
+    keys: gtk::Revealer,
     users: Vec<User>,
     /// The chosen one of `users`.
     selected: Cell<usize>,
@@ -39,9 +46,11 @@ struct Ui {
     client: RefCell<Option<Client>>,
     /// A request is on its way, so greetd can't take another one.
     busy: Cell<bool>,
+    /// Shows that it takes long, if `busy` lasts.
+    wait: RefCell<Option<glib::SourceId>>,
     /// PAM is waiting for an answer.
     asking: Cell<bool>,
-    /// PAM accepted the user without asking anything, and “Log in” hasn't been pressed yet.
+    /// PAM accepted the user without asking anything, and the arrow hasn't been pressed yet.
     ready: Cell<bool>,
 }
 
@@ -52,11 +61,28 @@ pub fn open(app: &adw::Application) {
     let state = State::load(&state_path);
     let selected = users::center(&mut users, &state.last_user);
 
-    let carousel = adw::Carousel::builder().spacing(8).build();
+    let carousel = adw::Carousel::builder().hexpand(true).build();
     let (faces, avatars): (Vec<_>, Vec<_>) = users.iter().map(face).unzip();
     for face in &faces {
         carousel.append(face);
     }
+    let dots = adw::CarouselIndicatorDots::builder()
+        .carousel(&carousel)
+        .visible(users.len() > 1)
+        .build();
+    let previous = icon_button("go-previous-symbolic", "Previous user");
+    let next = icon_button("go-next-symbolic", "Next user");
+    for arrow in [&previous, &next] {
+        arrow.add_css_class("circular");
+        arrow.set_valign(gtk::Align::Center);
+        arrow.set_visible(users.len() > 1);
+        // Only for fingers and the mouse. The arrow keys do this in the carousel.
+        arrow.set_focusable(false);
+    }
+    let people = row();
+    people.append(&previous);
+    people.append(&carousel);
+    people.append(&next);
     let session = session_picker(&sessions);
 
     let prompt = gtk::Label::builder()
@@ -82,11 +108,9 @@ pub fn open(app: &adw::Application) {
     peek.bind_property("active", &entry, "visibility")
         .sync_create()
         .build();
-    let submit = gtk::Button::builder()
-        .label("Log in")
-        .css_classes(["suggested-action"])
-        .focus_on_click(false)
-        .build();
+    let submit = icon_button("go-next-symbolic", "Log in");
+    submit.add_css_class("suggested-action");
+    submit.set_focus_on_click(false);
     // A button on top of the field, not the field's own icon: Tab can't reach that one.
     let field = gtk::Overlay::builder().child(&entry).build();
     field.add_overlay(&peek);
@@ -108,11 +132,13 @@ pub fn open(app: &adw::Application) {
         .build();
 
     let form = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    form.append(&carousel);
+    form.append(&people);
+    form.append(&dots);
     form.append(&question);
     form.append(&message);
     let form = adw::Clamp::builder()
-        .maximum_size(720)
+        .maximum_size(800)
+        .tightening_threshold(800)
         .child(&form)
         .vexpand(true)
         .valign(gtk::Align::Center)
@@ -127,6 +153,7 @@ pub fn open(app: &adw::Application) {
     buttons.set_valign(gtk::Align::Start);
     // As tall as the session picker, so they line up.
     buttons.set_height_request(64);
+    buttons.append(&status::new());
     buttons.append(&keyboard);
     buttons.append(&power);
     let clock = clock();
@@ -140,7 +167,7 @@ pub fn open(app: &adw::Application) {
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
         .margin_top(12)
-        .margin_bottom(12)
+        .margin_bottom(6)
         .margin_start(12)
         .margin_end(12)
         .build();
@@ -149,34 +176,59 @@ pub fn open(app: &adw::Application) {
     // Scrolls only if a long message doesn't fit above the touch keyboard.
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .child(&content)
         .build();
+    let keys = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .vexpand(true)
+        .valign(gtk::Align::End)
+        .build();
+    // Keeps the keyboard's room free while it's closed, so nothing moves when it opens.
+    let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    room.set_vexpand(false);
+    room.append(&keys);
+    let screen = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    screen.append(&scroll);
+    screen.append(&room);
 
-    // Maximized, not full screen, so the window shrinks to make room for the touch keyboard.
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Log in")
-        .content(&scroll)
+        .content(&screen)
         .maximized(true)
         .build();
-    // A smaller clock and smaller pictures leave room for the touch keyboard on a 7-inch screen. Not an
-    // `adw::Breakpoint`: it hides the content for a moment, which takes the focus and so closes the
-    // keyboard.
-    window.connect_realize(move |window| {
-        let Some(surface) = window.surface() else {
-            return;
-        };
-        let (avatars, clock) = (avatars.clone(), clock.clone());
-        surface.connect_height_notify(move |surface| {
-            let (picture, time) = match surface.height() {
-                ..500 => (96, "small"),
-                500..1000 => (160, "medium"),
-                _ => (160, "large"),
+    // Not an `adw::Breakpoint`: it hides the content for a moment, which takes the focus.
+    window.connect_realize(glib::clone!(
+        #[strong]
+        keys,
+        move |window| {
+            let Some(surface) = window.surface() else {
+                return;
             };
-            avatars.iter().for_each(|a| a.set_size(picture));
-            clock.set_css_classes(&["clock", "numeric", time]);
-        });
-    });
+            let (avatars, clock, room, keys) =
+                (avatars.clone(), clock.clone(), room.clone(), keys.clone());
+            surface.connect_height_notify(move |surface| {
+                // Four rows of 48 or 60 pixels, and a margin.
+                let keyboard = if surface.height() < 700 { 200 } else { 248 };
+                room.set_height_request(keyboard);
+                if let Some(keys) = keys.child() {
+                    keys.set_height_request(keyboard);
+                }
+                let (picture, time) = match surface.height() - keyboard {
+                    ..500 => (72, "small"),
+                    500..600 => (128, "medium"),
+                    600..1000 => (160, "medium"),
+                    _ => (160, "large"),
+                };
+                for avatar in &avatars {
+                    avatar.set_size(picture);
+                    avatar.set_margin_top(picture / 10);
+                }
+                clock.set_css_classes(&["clock", "numeric", time]);
+            });
+        }
+    ));
     // Only a login closes the window, not a shortcut such as Alt+F4.
     window.connect_close_request(|_| glib::Propagation::Stop);
 
@@ -184,6 +236,8 @@ pub fn open(app: &adw::Application) {
         window,
         carousel,
         faces,
+        previous,
+        next,
         session,
         prompt,
         field,
@@ -191,6 +245,7 @@ pub fn open(app: &adw::Application) {
         peek,
         submit,
         message,
+        keys,
         users,
         selected: Cell::new(selected),
         sessions,
@@ -198,6 +253,7 @@ pub fn open(app: &adw::Application) {
         state_path,
         client: RefCell::default(),
         busy: Cell::default(),
+        wait: RefCell::default(),
         asking: Cell::default(),
         ready: Cell::default(),
     });
@@ -237,6 +293,16 @@ pub fn open(app: &adw::Application) {
             }
         ));
     }
+    ui.previous.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        move |_| ui.choose(ui.selected.get().saturating_sub(1))
+    ));
+    ui.next.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        move |_| ui.choose(ui.selected.get() + 1)
+    ));
     let arrows = gtk::EventControllerKey::builder()
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
@@ -284,6 +350,7 @@ pub fn open(app: &adw::Application) {
             if key != gdk::Key::Escape {
                 return glib::Propagation::Proceed;
             }
+            ui.entry.set_text("");
             ui.start_over();
             glib::Propagation::Stop
         }
@@ -292,10 +359,8 @@ pub fn open(app: &adw::Application) {
     keyboard.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        move |_| ui.touch_keyboard(None)
+        move |_| ui.keys.set_reveal_child(!ui.keys.reveals_child())
     ));
-    // Stevia doesn't open by itself when it sees a physical keyboard, and the buttons of a handheld
-    // can look like one.
     let touch = gtk::GestureClick::builder()
         .touch_only(true)
         .propagation_phase(gtk::PropagationPhase::Capture)
@@ -303,7 +368,7 @@ pub fn open(app: &adw::Application) {
     touch.connect_pressed(glib::clone!(
         #[strong]
         ui,
-        move |_, _, _, _| ui.touch_keyboard(Some(true))
+        move |_, _, _, _| ui.keys.set_reveal_child(true)
     ));
     ui.entry.add_controller(touch);
     power.connect_clicked(glib::clone!(
@@ -311,6 +376,25 @@ pub fn open(app: &adw::Application) {
         ui,
         move |_| ui.power_menu()
     ));
+
+    let keys = keyboard::new(glib::clone!(
+        #[strong]
+        ui,
+        move |press| ui.press(press)
+    ));
+    let keys = adw::Clamp::builder()
+        .maximum_size(1100)
+        .tightening_threshold(1100)
+        .css_classes(["keys"])
+        .child(&keys)
+        .build();
+    ui.keys.set_child(Some(&keys));
+    // Without a touchscreen, the button opens it.
+    let seat =
+        gdk::prelude::DisplayExt::default_seat(&gtk::prelude::WidgetExt::display(&ui.window));
+    if seat.is_some_and(|s| s.capabilities().contains(gdk::SeatCapabilities::TOUCH)) {
+        ui.keys.set_reveal_child(true);
+    }
 
     ui.window.present();
     if ui.sessions.is_empty() {
@@ -345,14 +429,22 @@ impl Ui {
         if focused {
             self.faces[self.selected.get()].grab_focus();
         }
+        self.previous.set_sensitive(self.selected.get() > 0);
+        self.next
+            .set_sensitive(self.selected.get() + 1 < self.faces.len());
         self.fade();
     }
 
-    /// Makes everyone but the user in the middle faint.
+    /// Makes everyone but the user in the middle faint and smaller.
     fn fade(&self) {
         for (i, face) in self.faces.iter().enumerate() {
             let distance = (i as f64 - self.carousel.position()).abs().min(1.0);
-            face.set_opacity(1.0 - 0.65 * distance);
+            face.set_opacity(1.0 - 0.45 * distance);
+            if distance < 0.5 {
+                face.add_css_class("middle");
+            } else {
+                face.remove_css_class("middle");
+            }
         }
     }
 
@@ -390,7 +482,6 @@ impl Ui {
         if answer.is_empty() && self.peek.is_visible() {
             return;
         }
-        self.entry.set_text("");
         self.message.set_text("");
         self.talk(Some(answer));
     }
@@ -398,7 +489,6 @@ impl Ui {
     fn start_over(self: &Rc<Self>) {
         if !self.busy.get() {
             self.ready.set(false);
-            self.entry.set_text("");
             self.message.set_text("");
             self.talk(None);
         }
@@ -416,17 +506,28 @@ impl Ui {
             .announce(text, gtk::AccessibleAnnouncementPriority::High);
     }
 
-    /// Opens or closes the touch keyboard, or with `None` switches between the two.
-    fn touch_keyboard(self: &Rc<Self>, visible: Option<bool>) {
-        let ui = self.clone();
-        glib::spawn_future_local(async move {
-            // Let Stevia react to the focus first, or it would undo this.
-            glib::timeout_future(std::time::Duration::from_millis(150)).await;
-            if let Err(e) = set_touch_keyboard(visible).await {
-                eprintln!("touch keyboard: {e}");
-                ui.show("The touch keyboard isn't available.");
+    /// Types what was pressed on the touch keyboard.
+    fn press(self: &Rc<Self>, press: Press) {
+        let entry = &self.entry;
+        match press {
+            Press::Enter => self.submit(),
+            Press::Hide => self.keys.set_reveal_child(false),
+            // There's nothing to type for someone without a password.
+            _ if !self.field.is_visible() => {}
+            Press::Char(c) => {
+                entry.delete_selection();
+                let mut at = entry.position();
+                entry.insert_text(c.encode_utf8(&mut [0; 4]), &mut at);
+                entry.set_position(at);
             }
-        });
+            Press::Backspace if entry.selection_bounds().is_some() => entry.delete_selection(),
+            Press::Backspace => {
+                let at = entry.position();
+                if at > 0 {
+                    entry.delete_text(at - 1, at);
+                }
+            }
+        }
     }
 
     fn focus_answer(&self) {
@@ -461,26 +562,34 @@ impl Ui {
         });
     }
 
-    fn set_busy(&self, busy: bool) {
+    fn set_busy(self: &Rc<Self>, busy: bool) {
         self.busy.set(busy);
-        self.submit.set_sensitive(!busy);
-        if busy {
-            return self.set_prompt("Please wait…");
+        if let Some(wait) = self.wait.take() {
+            wait.remove();
         }
+        if busy {
+            // Most answers come at once, and then this would only flicker.
+            let ui = self.clone();
+            let wait = glib::timeout_add_local_once(Duration::from_millis(400), move || {
+                ui.wait.take();
+                ui.submit.set_sensitive(false);
+            });
+            self.wait.replace(Some(wait));
+            return;
+        }
+        self.submit.set_sensitive(true);
         let ready = self.ready.get();
         self.field.set_visible(!ready);
         self.submit.set_hexpand(ready);
-        if ready {
-            self.set_prompt("No password needed");
-        } else if !self.asking.get() {
-            self.set_prompt("Press “Log in” to try again");
+        if !ready && !self.asking.get() {
+            self.set_prompt("Press the arrow to try again");
         }
     }
 
-    /// Shows what to enter inside the empty entry, or above it if that's too long or there's none.
+    /// Shows what to enter inside the empty entry, or above it if it's too long to fit.
     fn set_prompt(&self, text: &str) {
         let text = text.trim().trim_end_matches(':').trim_end();
-        let fits = text.chars().count() <= 28 && self.field.is_visible();
+        let fits = text.chars().count() <= 28;
         self.entry.set_placeholder_text(fits.then_some(text));
         self.entry
             .update_property(&[gtk::accessible::Property::Label(text)]);
@@ -496,8 +605,10 @@ impl Ui {
         };
         let selected = self.selected.get();
         let client = self.client().await?;
+        let mut failed = false;
         loop {
             let confirmed = self.ready.take();
+            let first = answer.is_none();
             let answered = answer.is_some() || confirmed;
             let mut reply = match answer.take() {
                 Some(answer) => client.answer(Some(&answer)).await?,
@@ -526,6 +637,14 @@ impl Ui {
             }
             match reply {
                 Reply::Question { text, secret } => {
+                    // What's in the entry stays there, except for another question: that may be about
+                    // something else, or show its answer on screen.
+                    if !first || !secret {
+                        self.entry.set_text("");
+                    } else if failed {
+                        // So that typing replaces the wrong password.
+                        self.entry.select_region(0, -1);
+                    }
                     self.ask(&text, secret);
                     return Ok(());
                 }
@@ -535,6 +654,7 @@ impl Ui {
                     if !answered {
                         return Ok(());
                     }
+                    failed = true;
                 }
                 Reply::Success | Reply::Notice(_) => return Ok(()),
             }
@@ -553,8 +673,6 @@ impl Ui {
 
     fn ask(&self, text: &str, secret: bool) {
         self.set_prompt(text);
-        // Drop what was typed while waiting: this question may show its answer on screen.
-        self.entry.set_text("");
         self.peek.set_active(!secret);
         self.peek.set_visible(secret);
         self.entry.set_input_purpose(if secret {
@@ -683,32 +801,6 @@ async fn logind(method: &str) -> Result<(), glib::Error> {
     Ok(())
 }
 
-/// The only code that knows about Stevia. Phosh's keyboards share this interface.
-async fn set_touch_keyboard(visible: Option<bool>) -> Result<(), glib::Error> {
-    let keyboard = gio::DBusProxy::for_bus_future(
-        gio::BusType::Session,
-        gio::DBusProxyFlags::DO_NOT_AUTO_START,
-        None,
-        "sm.puri.OSK0",
-        "/sm/puri/OSK0",
-        "sm.puri.OSK0",
-    )
-    .await?;
-    let visible = visible.unwrap_or_else(|| {
-        let now = keyboard.cached_property("Visible");
-        !now.and_then(|v| v.get::<bool>()).unwrap_or(false)
-    });
-    keyboard
-        .call_future(
-            "SetVisible",
-            Some(&(visible,).to_variant()),
-            gio::DBusCallFlags::NONE,
-            -1,
-        )
-        .await?;
-    Ok(())
-}
-
 fn row() -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, 12)
 }
@@ -728,7 +820,7 @@ fn face(user: &User) -> (gtk::Button, adw::Avatar) {
     content.append(&label);
     let button = gtk::Button::builder()
         .child(&content)
-        .css_classes(["flat", "face"])
+        .css_classes(["face"])
         .focus_on_click(false)
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&user.label)]);
@@ -796,7 +888,7 @@ fn session_picker(sessions: &[Session]) -> gtk::DropDown {
     list.set_factory(Some(&factory));
     list.add_css_class("sessions");
     name(&list, "Session");
-    // Pressing it must not take the focus, which closes the touch keyboard.
+    // Pressing it must not take the focus from the password.
     if let Some(button) = list.first_child() {
         button.set_focus_on_click(false);
     }

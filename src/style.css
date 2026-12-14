@@ -24,7 +24,7 @@ entry {
 
 /* Digits leave the top and bottom of the line empty. */
 .clock .time {
-  margin: -0.2em 0;
+  line-height: 0.7;
   font-weight: 500;
 }
 
@@ -72,13 +72,42 @@ dropdown.sessions listview > row:selected {
   background: rgb(64 224 208 / 20%);
 }
 
+/* A transform, not a smaller size, so the carousel keeps its layout during a swipe. */
 button.face {
-  min-width: 200px;
-  padding: 4px 12px;
+  min-width: 196px;
+  padding: 4px 12px 8px;
+  border: 2px solid rgb(255 255 255 / 10%);
+  border-radius: 28px;
+  background: #1e2524;
+  transform: scale(0.8);
+  transition: transform 200ms ease-out;
+}
+
+button.face.middle {
+  border-color: transparent;
+  background:
+    linear-gradient(#233231, #1a2322) padding-box,
+    linear-gradient(135deg, #40e0d0, #4a8dff) border-box;
+  transform: none;
+}
+
+/* Inside the border, which would hide it. */
+button.face:focus-visible {
+  outline: 3px solid var(--window-fg-color);
+  outline-offset: -8px;
+}
+
+carouselindicatordots {
+  margin: -6px 0;
 }
 
 button.face label {
   font-size: 15pt;
+  font-weight: 500;
+}
+
+button.face.middle label {
+  font-weight: bold;
 }
 
 .answer entry,
@@ -113,4 +142,47 @@ dialog.power sheet {
 button.choice {
   min-width: 140px;
   min-height: 140px;
+}
+
+.keys {
+  background: #0c100f;
+}
+
+.keyboard {
+  padding: 4px;
+  font-size: 17pt;
+}
+
+/* Only the face of a key is drawn. The finger can land anywhere in its cell. */
+button.key {
+  min-width: 0;
+  min-height: 0;
+  padding: 2px;
+  border-radius: 0;
+  background: none;
+  font-weight: normal;
+}
+
+button.key > * {
+  border-radius: 10px;
+  background: #2b3534;
+}
+
+button.key.dark {
+  font-size: 13pt;
+}
+
+button.key.dark > * {
+  background: #1a2221;
+}
+
+button.key.enter > *,
+button.key.on > * {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+
+button.key.down > * {
+  background: #5d7370;
+  color: white;
 }

@@ -1,6 +1,8 @@
 mod greetd;
+mod keyboard;
 mod sessions;
 mod state;
+mod status;
 mod ui;
 mod users;
 
@@ -16,6 +18,10 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         disable_inspector();
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        if let Some(settings) = gtk::Settings::default() {
+            // Or coming back to a half-typed password would select it, and the next key replace it.
+            settings.set_gtk_entry_select_on_focus(false);
+        }
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(

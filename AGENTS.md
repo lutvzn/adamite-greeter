@@ -1,7 +1,7 @@
 # AGENTS.md
 
 adamite-greeter is a graphical, touch-friendly login window for Adamite. It runs on greetd, inside the
-phoc compositor, with Stevia as the touch keyboard for now. It is written in Rust with GTK 4 and
+phoc compositor, and has its own touch keyboard. It is written in Rust with GTK 4 and
 libadwaita (gtk4-rs bindings).
 
 Read [HANDOFF.md](HANDOFF.md) before starting work. It holds the full requirements, the checked facts
@@ -39,18 +39,15 @@ The same window has to work on every screen size in this range, always 16:9. The
   to the second version.
 - Don't add themes, wallpaper syncing, plugins, X11 sessions, remote login or automatic login.
 - No Qt. No new dependency, crates included, without a reason written in HANDOFF.md.
-- Don't write a touch keyboard, and don't use `ibus` or Maliit. Stevia does this job for now.
+- The touch keyboard is built in (`src/keyboard.rs`). Don't add Stevia, `ibus` or Maliit.
 
-## phoc and Stevia
+## phoc and the touch keyboard
 
-- Use phoc. Stevia's keyboard doesn't appear under labwc, and Cage lacks the protocols it needs.
-- Maximize the window, never make it full screen. Only a maximized window shrinks to make room for the
-  keyboard.
-- Stevia may be replaced later. Use normal GTK text fields, and keep anything specific to Stevia in
-  one place.
-- Below the top bar, no control may take the focus when pressed (`set_focus_on_click(false)`). It would
-  close the keyboard and move the layout under the finger.
-- The greeter must still work with a physical keyboard if Stevia is missing or crashes.
+- Opening or closing the keyboard must not move anything. The greeter always keeps its room free.
+- Keys act when pressed, not when released, and have no gaps between them. Fast typing depends on it.
+- The keyboard must reach every printable ASCII character. A test checks this.
+- No control outside the password box may take the focus when pressed (`set_focus_on_click(false)`), or
+  typing on a physical keyboard afterwards would do nothing.
 - phoc needs the `mutter-common` package, or it crashes.
 
 ## Security
@@ -58,8 +55,9 @@ The same window has to work on every screen size in this range, always 16:9. The
 - The greeter runs as the unprivileged `greetd` user and never checks passwords itself. Ship no
   setuid file, polkit rule or root helper.
 - Never log, save or print a password or PAM response, including in debug output and crash reports.
-  Clear the password field as soon as it's sent.
-- Turn off Stevia's word completion, and never start it with debug logging.
+  The password field keeps its text until Escape, also after switching users or a wrong password.
+  Clear it when PAM asks another question, which may show its answer on screen.
+- The touch keyboard must not remember, suggest or log what was typed.
 - Nothing on the login screen may open a terminal or another program.
 - Treat usernames, session files and the state file as untrusted. Damaged state means default
   settings, not a crash.
