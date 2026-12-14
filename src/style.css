@@ -52,14 +52,25 @@ entry {
   font-size: 28pt;
 }
 
-dropdown.sessions {
+dropdown.sessions,
+button.corner {
   font-size: 15pt;
+}
+
+dropdown.sessions > button,
+button.corner {
+  min-height: 54px;
+  border-radius: 16px;
 }
 
 dropdown.sessions > button {
   min-width: 190px;
-  min-height: 54px;
-  border-radius: 16px;
+}
+
+button.corner {
+  padding: 5px 14px;
+  font-weight: bold;
+  -gtk-icon-size: 24px;
 }
 
 dropdown.sessions listview > row {
@@ -153,6 +164,10 @@ button.choice {
   font-size: 17pt;
 }
 
+.keyboard.pin {
+  font-size: 22pt;
+}
+
 /* Only the face of a key is drawn. The finger can land anywhere in its cell. */
 button.key {
   min-width: 0;
@@ -163,26 +178,44 @@ button.key {
   font-weight: normal;
 }
 
-button.key > * {
+button.key > :not(popover) {
   border-radius: 10px;
   background: #2b3534;
+}
+
+popover.choices > contents {
+  min-width: 0;
+  padding: 2px 0;
+  border-radius: 10px;
+  background: #3a4746;
+  font-size: 17pt;
+}
+
+popover.choices label {
+  min-height: 42px;
+  border-radius: 10px;
+}
+
+popover.choices label.on {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
 
 button.key.dark {
   font-size: 13pt;
 }
 
-button.key.dark > * {
+button.key.dark > :not(popover) {
   background: #1a2221;
 }
 
-button.key.enter > *,
-button.key.on > * {
+button.key.enter > :not(popover),
+button.key.on > :not(popover) {
   background: var(--accent-bg-color);
   color: var(--accent-fg-color);
 }
 
-button.key.down > * {
+button.key.down > :not(popover) {
   background: #5d7370;
   color: white;
 }

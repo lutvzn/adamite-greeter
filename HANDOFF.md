@@ -1,7 +1,7 @@
 # adamite-greeter: handoff
 
-Status on 2026-12-13: the "Must have" list is built and works in a container with real greetd, PAM,
-phoc. It hasn't run in a VM or on real hardware yet. See "Tests it has to pass".
+Status on 2026-12-13: the "Must have" list is built and works in a container with real greetd, PAM
+and Cage. It hasn't run in a VM or on real hardware yet. See "Tests it has to pass".
 
 adamite-greeter is a graphical, touch-friendly login window for [Adamite](https://github.com/lutvzn/adamite).
 It runs on [greetd](https://git.sr.ht/~kennylevinsen/greetd), which does the actual logging in.
@@ -17,7 +17,7 @@ built on Fedora bootc 45. Everything else is a decision or still needs testing.
 | GDM, cut down | about 97 MB with `ibus` | Large, and needs packages removed by force |
 | Noctalia Greeter | about 6 MB | No on-screen keyboard |
 | phrog | 414 MiB (normal install) | Deprecated |
-| **adamite-greeter** | **phoc (less than 5 MiB), plus the greeter (under 1 MB)** | Has to be written |
+| **adamite-greeter** | **Cage (73 KB), plus the greeter (under 1 MB)** | Has to be written |
 
 The main target without a keyboard is the 2023 ASUS ROG Ally. It must also work on an ordinary
 laptop with a keyboard, including one with NVIDIA graphics. Screens range from 7-inch 1080p
@@ -29,9 +29,9 @@ touchscreens to 27-inch 4K monitors, all 16:9.
   password itself.
 - **Rust with GTK 4 and libadwaita**, through the gtk4-rs bindings. The image already has both
   libraries (checked: GTK 4.24.2, libadwaita 1.10.0), so only the compiled greeter adds size.
-- **phoc** is the compositor (checked: 0.57.0 is in Fedora 45). It was chosen because Stevia, the
-  earlier touch keyboard, needed it. Nothing does now, so a smaller one such as Cage could replace it.
-  See "Open questions".
+- **Cage** is the compositor (checked: 0.3.1 is in Fedora 45, 73 KB installed, and needs nothing the
+  image doesn't have). phoc did this job while Stevia was the touch keyboard, which needed it. Cage
+  doesn't pick a scale, so a small launcher script does, with `wlr-randr`. The image has that already.
 - **No Qt.** Adamite's experimental image fails to build if a Qt package gets in.
 - **The touch keyboard is part of the greeter**, in `src/keyboard.rs`. It replaced Stevia, which needed
   2 seconds to settle at startup, didn't open when it saw a physical keyboard, and is a separate program
@@ -55,9 +55,11 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    Hyprland is the default. The list is in the top left and shows each desktop's logo. Session files
    don't name one, so the logos are built in, chosen by `DesktopNames`. Others get a plain screen icon.
 4. **Touch keyboard:** opens by itself if there's a touchscreen, or when a finger touches the password
-   box. A button opens and closes it by hand. It types every printable ASCII character and common
-   accented letters, with keys big enough for a 7-inch 1080p screen. Pressing shift twice locks it, and
-   holding backspace repeats. Nothing moves when it opens.
+   box. A button in the bottom right opens it by hand, and a key on it closes it. It types every
+   printable ASCII character, with keys big enough for a 7-inch 1080p screen. Holding a letter shows its
+   accents, and sliding sideways picks one. Pressing shift twice locks it, and holding backspace repeats.
+   Nothing moves when it opens.
+   The PIN key switches to a pad with only numbers, until "abc" is pressed or the greeter ends.
 5. **Power:** one button opens an overlay with power off, restart, sleep and cancel. Choosing one acts
    at once, so cancel has the focus first. No extra rights beyond what logind and polkit already give
    the greeter's user.
@@ -87,20 +89,32 @@ touchscreens to 27-inch 4K monitors, all 16:9.
 
 Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic login.
 
-## phoc and the touch keyboard
+## Cage and the touch keyboard
 
-- **Install `mutter-common` as well** (35 KB). phoc crashes without its settings schema, and Fedora's
-  package doesn't pull it in (checked).
-- phoc picks the scale from the screen size unless `phoc.ini` sets one. Its formula gives 2 for a
-  7-inch 1080p screen and 1 for a 27-inch 4K monitor (checked in its source), if the screen reports
-  its real size. The layout and the keyboard work at both.
-- phoc only reports touch when there's a touchscreen (checked in its source). The greeter uses that to
+- `data/adamite-greeter-session` sets the scale, then becomes the greeter. It uses phoc's rule, which
+  gives 2 for a 7-inch 1080p screen and 1 for a 27-inch 4K monitor, if the screen reports its real size.
+  The layout and the keyboard work at both. A test checks the rule. A screen plugged in later stays at 1.
+- Start Cage with `-m last`. By default it stretches the window across all screens (checked in its
+  source). With it, only one screen is used and the others stay off (checked).
+- Start it with `-s`, or Ctrl+Alt+F2 doesn't reach a text login. That's the only shortcut Cage has
+  (checked in its source). Escape also quits it in debug builds, but not in Fedora's (checked).
+- Cage ends when the greeter and everything the greeter started have ended. Anything left running in the
+  background keeps it open with a black screen (checked), so the launcher must not start any.
+- Cage only reports touch when there's a touchscreen (checked in its source). The greeter uses that to
   decide whether the keyboard starts open.
+- Unlike phoc, Cage doesn't turn the picture on screens built in sideways (checked in its source). The
+  2023 ROG Ally shouldn't need it, but some other handhelds do.
+- Scroll the carousel only once it has a size. Before that it sometimes stops at the first user and
+  reports them as chosen, about 1 start in 8 (checked).
 - The keyboard is 200 pixels high, or 248 on a window at least 700 high. On the 7-inch screen a letter
   is about 14 by 8 mm.
 - Don't use `adw::Breakpoint` for the layout. It drops the focus when it applies (checked).
 - A `GtkButton` also acts when the finger lifts, so keys have their own gesture and leave `clicked`
   alone. With both, every key types twice (checked).
+- A letter is typed when the finger lands, and choosing an accent replaces it. GTK's long press gesture
+  can't do this: it ends as soon as the finger slides (checked in its source).
+  The bubble must ignore touch and the pointer, or Cage stops sending the finger to the key once it slides
+  onto the bubble (checked).
 
 Not tested yet: real touch input, two thumbs at once, and real graphics hardware.
 
@@ -144,7 +158,7 @@ Sessions in the image today (checked):
 
 Adamite has no Rust, so everything runs in a container described by `Containerfile.dev`.
 
-- `./try.sh` builds the greeter and opens it in a window with phoc and greetd, all in a
+- `./try.sh` builds the greeter and opens it in a window with Cage and greetd, all in a
   container. Its users are in `Containerfile.dev`. Everyone's password is `password`, except for
   `guest`, who has none. It doesn't use `greetd-fakegreet`, which only accepts one user.
 - To check a change:
@@ -156,7 +170,8 @@ podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w \
     sh -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'
 ```
 
-To install: `target/release/adamite-greeter` goes in `/usr/bin`.
+To install: `target/release/adamite-greeter` and `data/adamite-greeter-session` go in `/usr/bin`. They need
+`cage`, `wlr-randr` and `awk`.
 
 | File | Job |
 |---|---|
@@ -166,6 +181,7 @@ To install: `target/release/adamite-greeter` goes in `/usr/bin`.
 | `src/greetd.rs` | greetd's protocol |
 | `src/sessions.rs`, `src/users.rs` | What can be chosen |
 | `src/state.rs` | The last choices, in `~greetd/.local/share/adamite-greeter/state.json` |
+| `data/adamite-greeter-session` | What Cage runs: sets the scale, then starts the greeter |
 | `pretend-status.py` | The battery and Wi-Fi in `try.sh`, which has no real ones |
 | `data/desktops/` | Desktop logos, built into the program. `SOURCES.md` has their licenses |
 
@@ -177,9 +193,12 @@ To install: `target/release/adamite-greeter` goes in `/usr/bin`.
   was asked for. It means a typed password stays in memory, and behind the show button, if someone walks
   away. It's cleared when PAM asks another question, which may show its answer on screen.
 - The touch keyboard is in the same process, so no other program sees the password. It must not
-  remember, suggest or log what was typed.
-- Nobody may reach a terminal, another program or phoc's window shortcuts from the login screen.
-  Switching to a text login is the only exception. Run phoc with `--no-xwayland`.
+  remember, suggest or log what was typed. Don't save that someone uses the PIN pad either: it would tell
+  that their password is a number.
+- Nobody may reach a terminal or another program from the login screen. Switching to a text login is the
+  only exception.
+- Cage has no option to turn off X11 programs. It only starts Xwayland if one connects (checked in its
+  source), and the greeter never does.
 - Treat usernames, session files and the saved state as untrusted. A damaged state file must mean
   default settings, not a crash.
 - Write the state file atomically, readable only by the `greetd` user.
@@ -192,9 +211,9 @@ To install: `target/release/adamite-greeter` goes in `/usr/bin`.
 - The image empties `/var` as its last build step, so the state folder needs a `tmpfiles.d` entry.
   tuigreet used `d /var/lib/greetd 0750 greetd greetd -`.
 - greetd's configuration is `/etc/greetd/config.toml`. The command will be roughly
-  `phoc --no-xwayland -E adamite-greeter`, as user `greetd` on virtual terminal 1. phoc exits along
-  with the program given to `-E` (checked).
-- Switching to a text login with Ctrl+Alt+F2 has to be tested under phoc.
+  `cage -s -m last -- adamite-greeter-session`, as user `greetd` on virtual terminal 1. Cage exits along
+  with the greeter (checked).
+- Switching to a text login with Ctrl+Alt+F2 has to be tested under Cage.
 - `/etc/pam.d/greetd` on Fedora already calls `pam_oo7`, which unlocks the keyring with the login
   password (checked). greetd with tuigreet worked in the VM with the keyring, SELinux and all three
   desktops.
@@ -249,12 +268,11 @@ still to do.
 
 - **Recovery without a keyboard:** greetd can restart the greeter, and a text login is the fallback,
   but neither helps on an Ally if the window never opens. What should happen then?
-- **Compositor:** phoc is no longer needed for the keyboard. Would Cage do the same job with less? As far
-  as known (not checked), it doesn't pick a scale by itself, which the 7-inch screen needs.
-- **Scaling:** does the Ally's screen report its real size, so that phoc picks scale 2?
-- **Several monitors:** which one does phoc use, and is that the right one?
+- **Scaling:** does the Ally's screen report its real size, so that the launcher picks scale 2?
+- **Several monitors:** which one does `-m last` pick, and is that the right one? What if it is
+  switched off?
 - **Keyboard layouts:** where should the greeter read the system layout from? The touch keyboard is
-  QWERTY only, with a page of accented letters.
+  QWERTY only, with accents on held letters.
 - **License:** not chosen yet.
 
 Outside this project, but needed for the Ally: the disk passphrase and the one-time Secure Boot key

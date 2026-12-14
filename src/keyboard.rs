@@ -5,10 +5,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{glib, gsk};
+use gtk::{gdk, glib, gsk};
 
+#[derive(Clone, Copy)]
 pub enum Press {
     Char(char),
+    /// Another letter instead of the one just typed, chosen by holding its key.
+    Swap(char, char),
     Backspace,
     Enter,
     Hide,
@@ -16,9 +19,8 @@ pub enum Press {
 
 const LETTERS: usize = 0;
 const SYMBOLS: usize = 1;
-const ACCENTS: usize = 2;
 /// Every page without and with shift, in rows of 10, 9 and 9 keys.
-const PAGES: [[[&str; 3]; 2]; 3] = [
+const PAGES: [[[&str; 3]; 2]; 2] = [
     [
         ["qwertyuiop", "asdfghjkl", "zxcvbnm,."],
         ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM!?"],
@@ -27,11 +29,21 @@ const PAGES: [[[&str; 3]; 2]; 3] = [
         ["1234567890", "@#$%&-+()", "*\"':;!?/_"],
         ["~`|\\^=<>€£", "[]{},.§°¬", "«»¡¿¢¥±×÷"],
     ],
-    [
-        ["áàâäãåæçéè", "êëíìîïñóò", "ôöõøúùûüß"],
-        ["ÁÀÂÄÃÅÆÇÉÈ", "ÊËÍÌÎÏÑÓÒ", "ÔÖÕØÚÙÛÜẞ"],
-    ],
 ];
+/// Letters that show others when held.
+const HELD: [&str; 9] = [
+    "aáàâãäåæ",
+    "cç",
+    "eéèêë",
+    "iíìîï",
+    "nñ",
+    "oóòôõöøœ",
+    "sß",
+    "uúùûü",
+    "yýÿ",
+];
+/// The width of one choice above a held key.
+const CHOICE: i32 = 48;
 
 // Drawn here, because the icon theme has no keys like these. On a grid of 24 by 24.
 const SHIFT: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z";
@@ -39,6 +51,22 @@ const CAPS: &str = "M12 4 L20 12 H16 V18 H8 V12 H4 Z M8 22 H16";
 const BACKSPACE: &str = "M9 5 H21 V19 H9 L3 12 Z M12 9 L17 15 M17 9 L12 15";
 const ENTER: &str = "M20 6 V13 H5 M9 9 L5 13 L9 17";
 const HIDE: &str = "M3 4 H21 V14 H3 Z M7 10.5 H17 M7 7.5 H17 M9 18 L12 21 L15 18";
+
+/// The letter itself and what holding it offers, or nothing.
+fn held(letter: char) -> Vec<char> {
+    let lower = letter.to_ascii_lowercase();
+    let Some(all) = HELD.iter().find(|h| h.starts_with(lower)) else {
+        return Vec::new();
+    };
+    let upper = |c: char| match c {
+        // Would become SS.
+        'ß' => 'ẞ',
+        _ => c.to_uppercase().next().unwrap_or(c),
+    };
+    all.chars()
+        .map(|c| if lower == letter { c } else { upper(c) })
+        .collect()
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Shift {
@@ -80,10 +108,14 @@ impl State {
         self
     }
 
-    /// Opens this page, or goes back to the letters.
-    fn page(self, page: usize) -> Self {
+    /// Opens the symbols, or goes back to the letters.
+    fn page(self) -> Self {
         Self {
-            page: if self.page == page { LETTERS } else { page },
+            page: if self.page == SYMBOLS {
+                LETTERS
+            } else {
+                SYMBOLS
+            },
             shift: Shift::Off,
         }
     }
@@ -94,8 +126,8 @@ struct Keyboard {
     /// The keys that change with the page, with their row and their place in it.
     chars: RefCell<Vec<(gtk::Label, usize, usize)>>,
     shifts: RefCell<Vec<gtk::Button>>,
-    /// The keys that open a page, with their usual text.
-    pages: RefCell<Vec<(gtk::Label, usize, &'static str)>>,
+    /// On the key that opens the symbols.
+    page: gtk::Label,
     send: Box<dyn Fn(Press)>,
 }
 
@@ -111,9 +143,8 @@ impl Keyboard {
         for (label, row, i) in &*self.chars.borrow() {
             label.set_text(state.char(*row, *i).encode_utf8(&mut [0; 4]));
         }
-        for (label, page, text) in &*self.pages.borrow() {
-            label.set_text(if state.page == *page { "abc" } else { text });
-        }
+        self.page
+            .set_text(if state.page == SYMBOLS { "abc" } else { "?123" });
         for button in &*self.shifts.borrow() {
             let caps = state.shift == Shift::Locked && state.page != SYMBOLS;
             button.set_child(Some(&icon(if caps { CAPS } else { SHIFT })));
@@ -126,13 +157,14 @@ impl Keyboard {
     }
 }
 
-/// Builds the keyboard, which calls `send` for every press.
-pub fn new(send: impl Fn(Press) + 'static) -> gtk::Grid {
+/// Builds the keyboard, which calls `send` for every press. It's either the whole keyboard or the PIN pad,
+/// and stays that way until the greeter ends. Never save which: it would tell that a password is a number.
+pub fn new(send: impl Fn(Press) + 'static) -> gtk::Stack {
     let keyboard = Rc::new(Keyboard {
         state: Cell::default(),
         chars: RefCell::default(),
         shifts: RefCell::default(),
-        pages: RefCell::default(),
+        page: gtk::Label::default(),
         send: Box::new(send),
     });
     // Two columns for each letter, so that a row can start half a key later.
@@ -145,72 +177,41 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Grid {
     for (row, start, count) in [(0, 0, 10), (1, 1, 9), (2, 2, 9)] {
         for i in 0..count {
             let label = gtk::Label::new(None);
+            let typed = Rc::new(Cell::new(' '));
             let button = key(
                 &label,
                 false,
                 glib::clone!(
                     #[strong]
                     keyboard,
+                    #[strong]
+                    typed,
                     move |_| {
                         let state = keyboard.state.get();
-                        (keyboard.send)(Press::Char(state.char(row, i)));
+                        typed.set(state.char(row, i));
+                        (keyboard.send)(Press::Char(typed.get()));
                         keyboard.set(state.typed());
                     }
                 ),
             );
+            hold(&keyboard, &button, typed, i < 5);
             grid.attach(&button, start + 2 * i as i32, row as i32, 2, 1);
             keyboard.chars.borrow_mut().push((label, row, i));
         }
     }
 
-    let backspace = key(
-        &icon(BACKSPACE),
-        true,
-        glib::clone!(
-            #[strong]
-            keyboard,
-            move |_| (keyboard.send)(Press::Backspace)
+    for (button, column, row, width) in [
+        (backspace(&keyboard), 20, 0, 2),
+        (enter(&keyboard), 19, 1, 3),
+        (
+            action(&keyboard, &gtk::Label::new(None), "Space", Press::Char(' ')),
+            6,
+            3,
+            13,
         ),
-    );
-    let enter = key(
-        &icon(ENTER),
-        false,
-        glib::clone!(
-            #[strong]
-            keyboard,
-            move |_| {
-                keyboard.set(State::default());
-                (keyboard.send)(Press::Enter);
-            }
-        ),
-    );
-    let space = key(
-        &gtk::Label::new(None),
-        false,
-        glib::clone!(
-            #[strong]
-            keyboard,
-            move |_| (keyboard.send)(Press::Char(' '))
-        ),
-    );
-    let hide = key(
-        &icon(HIDE),
-        false,
-        glib::clone!(
-            #[strong]
-            keyboard,
-            move |_| (keyboard.send)(Press::Hide)
-        ),
-    );
-    for (button, name, class, column, row, width) in [
-        (&backspace, "Backspace", "dark", 20, 0, 2),
-        (&enter, "Enter", "enter", 19, 1, 3),
-        (&space, "Space", "space", 5, 3, 14),
-        (&hide, "Close the keyboard", "dark", 19, 3, 3),
+        (hide(&keyboard), 19, 3, 3),
     ] {
-        button.add_css_class(class);
-        button.update_property(&[gtk::accessible::Property::Label(name)]);
-        grid.attach(button, column, row, width, 1);
+        grid.attach(&button, column, row, width, 1);
     }
     for column in [0, 20] {
         let button = key(
@@ -230,23 +231,118 @@ pub fn new(send: impl Fn(Press) + 'static) -> gtk::Grid {
         grid.attach(&button, column, 2, 2, 1);
         keyboard.shifts.borrow_mut().push(button);
     }
-    for (page, text, column, width) in [(SYMBOLS, "?123", 0, 3), (ACCENTS, "áé", 3, 2)] {
-        let label = gtk::Label::new(None);
-        let button = key(
-            &label,
-            false,
-            glib::clone!(
-                #[strong]
-                keyboard,
-                move |_| keyboard.set(keyboard.state.get().page(page))
-            ),
-        );
-        button.add_css_class("dark");
-        grid.attach(&button, column, 3, width, 1);
-        keyboard.pages.borrow_mut().push((label, page, text));
-    }
+    let symbols = key(
+        &keyboard.page,
+        false,
+        glib::clone!(
+            #[strong]
+            keyboard,
+            move |_| keyboard.set(keyboard.state.get().page())
+        ),
+    );
+    symbols.add_css_class("dark");
+    grid.attach(&symbols, 0, 3, 3, 1);
     keyboard.refresh();
-    grid
+
+    let stack = gtk::Stack::new();
+    stack.add_child(&grid);
+    let letters = key(
+        &gtk::Label::new(Some("abc")),
+        false,
+        glib::clone!(
+            #[weak]
+            stack,
+            #[weak]
+            grid,
+            move |_| stack.set_visible_child(&grid)
+        ),
+    );
+    letters.add_css_class("dark");
+    let pad = pin_pad(&keyboard, &letters);
+    stack.add_child(&pad);
+    let pin = key(
+        &gtk::Label::new(Some("PIN")),
+        false,
+        glib::clone!(
+            #[weak]
+            stack,
+            #[weak]
+            pad,
+            move |_| stack.set_visible_child(&pad)
+        ),
+    );
+    pin.add_css_class("dark");
+    pin.update_property(&[gtk::accessible::Property::Label("PIN, only numbers")]);
+    grid.attach(&pin, 3, 3, 3, 1);
+    stack
+}
+
+/// Only numbers, in the order of a phone. `letters` is the key that goes back.
+fn pin_pad(keyboard: &Rc<Keyboard>, letters: &gtk::Button) -> adw::Clamp {
+    let grid = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .row_homogeneous(true)
+        .css_classes(["keyboard", "pin"])
+        .build();
+    for (i, digit) in "1234567890".chars().enumerate() {
+        let name = digit.to_string();
+        let label = gtk::Label::new(Some(&name));
+        let button = action(keyboard, &label, &name, Press::Char(digit));
+        let i = if digit == '0' { 10 } else { i as i32 };
+        grid.attach(&button, i % 3, i / 3, 1, 1);
+    }
+    grid.attach(&backspace(keyboard), 3, 0, 1, 1);
+    grid.attach(&enter(keyboard), 3, 1, 1, 2);
+    grid.attach(letters, 0, 3, 1, 1);
+    grid.attach(&hide(keyboard), 2, 3, 2, 1);
+    adw::Clamp::builder()
+        .maximum_size(600)
+        .tightening_threshold(600)
+        .child(&grid)
+        .build()
+}
+
+fn backspace(keyboard: &Rc<Keyboard>) -> gtk::Button {
+    let button = action(keyboard, &icon(BACKSPACE), "Backspace", Press::Backspace);
+    button.add_css_class("dark");
+    button
+}
+
+fn enter(keyboard: &Rc<Keyboard>) -> gtk::Button {
+    let button = action(keyboard, &icon(ENTER), "Enter", Press::Enter);
+    button.add_css_class("enter");
+    button
+}
+
+fn hide(keyboard: &Rc<Keyboard>) -> gtk::Button {
+    let button = action(keyboard, &icon(HIDE), "Close the keyboard", Press::Hide);
+    button.add_css_class("dark");
+    button
+}
+
+/// A key that always does the same.
+fn action(
+    keyboard: &Rc<Keyboard>,
+    face: &impl IsA<gtk::Widget>,
+    name: &str,
+    press: Press,
+) -> gtk::Button {
+    let button = key(
+        face,
+        matches!(press, Press::Backspace),
+        glib::clone!(
+            #[strong]
+            keyboard,
+            move |_| {
+                if matches!(press, Press::Enter) {
+                    keyboard.set(State::default());
+                }
+                (keyboard.send)(press);
+            }
+        ),
+    );
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
 /// A key acts when the finger lands, not when it lifts, so fast typing with two thumbs keeps its order
@@ -301,6 +397,165 @@ fn key(face: &impl IsA<gtk::Widget>, repeat: bool, press: impl Fn(i32) + 'static
     ));
     button.add_controller(finger);
     button
+}
+
+/// What's shown above a held key. Sliding sideways moves through it.
+struct Choices {
+    bubble: gtk::Popover,
+    labels: Vec<gtk::Label>,
+    chars: Vec<char>,
+    /// The letter that's already typed, right above the finger.
+    start: usize,
+    now: usize,
+}
+
+impl Choices {
+    fn open(key: &gtk::Button, letter: char, x: f64, rightwards: bool) -> Option<Self> {
+        let mut chars = held(letter);
+        if chars.is_empty() {
+            return None;
+        }
+        // Near the right edge there's only room on the left.
+        let (start, side) = if rightwards {
+            (0, gtk::Align::Start)
+        } else {
+            chars.reverse();
+            (chars.len() - 1, gtk::Align::End)
+        };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let labels: Vec<_> = chars
+            .iter()
+            .map(|c| {
+                let label = gtk::Label::new(Some(&c.to_string()));
+                label.set_width_request(CHOICE);
+                row.append(&label);
+                label
+            })
+            .collect();
+        labels[start].add_css_class("on");
+        // It must not take the focus from the password.
+        let bubble = gtk::Popover::builder()
+            .child(&row)
+            .autohide(false)
+            .can_focus(false)
+            .has_arrow(false)
+            .position(gtk::PositionType::Top)
+            .halign(side)
+            .css_classes(["choices"])
+            .build();
+        let left = x as i32 - CHOICE / 2;
+        bubble.set_pointing_to(Some(&gdk::Rectangle::new(left, 0, CHOICE, 1)));
+        bubble.set_parent(key);
+        bubble.popup();
+        // The bubble is a surface of its own, and would take the finger from the key when it slides there.
+        // GTK sets this area again at every layout.
+        if let Some(surface) = bubble.surface() {
+            let ignore = |surface: &gdk::Surface| {
+                surface.set_input_region(Some(&gtk::cairo::Region::create()));
+            };
+            ignore(&surface);
+            surface.connect_layout(move |surface, _, _| ignore(surface));
+        }
+        Some(Self {
+            bubble,
+            labels,
+            chars,
+            start,
+            now: start,
+        })
+    }
+
+    fn slide(&mut self, distance: f64) {
+        let last = self.chars.len() as f64 - 1.0;
+        let steps = (distance / f64::from(CHOICE)).round();
+        self.labels[self.now].remove_css_class("on");
+        self.now = (self.start as f64 + steps).clamp(0.0, last) as usize;
+        self.labels[self.now].add_css_class("on");
+    }
+}
+
+impl Drop for Choices {
+    fn drop(&mut self) {
+        self.bubble.unparent();
+    }
+}
+
+/// Lets a key offer other letters when held. The letter itself was typed when the finger landed, so this
+/// only replaces it if another one is chosen.
+fn hold(keyboard: &Rc<Keyboard>, key: &gtk::Button, typed: Rc<Cell<char>>, rightwards: bool) {
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let choices: Rc<RefCell<Option<Choices>>> = Rc::default();
+    let stop = glib::clone!(
+        #[strong]
+        timer,
+        #[strong]
+        choices,
+        move || {
+            if let Some(timer) = timer.take() {
+                timer.remove();
+            }
+            choices.take()
+        }
+    );
+    let drag = gtk::GestureDrag::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    drag.connect_drag_begin(glib::clone!(
+        #[weak]
+        key,
+        #[strong]
+        typed,
+        #[strong]
+        choices,
+        #[strong]
+        stop,
+        move |drag, x, _| {
+            stop();
+            let open = glib::clone!(
+                #[strong]
+                typed,
+                #[strong]
+                choices,
+                #[strong]
+                timer,
+                #[weak]
+                drag,
+                move || {
+                    timer.take();
+                    let open = Choices::open(&key, typed.get(), x, rightwards);
+                    if open.is_some() {
+                        // Or the button could end this before the finger lifts.
+                        drag.set_state(gtk::EventSequenceState::Claimed);
+                    }
+                    choices.replace(open);
+                }
+            );
+            let wait = glib::timeout_add_local_once(Duration::from_millis(400), open);
+            timer.replace(Some(wait));
+        }
+    ));
+    drag.connect_drag_update(move |_, distance, _| {
+        if let Some(choices) = &mut *choices.borrow_mut() {
+            choices.slide(distance);
+        }
+    });
+    drag.connect_cancel(glib::clone!(
+        #[strong]
+        stop,
+        move |_, _| drop(stop())
+    ));
+    drag.connect_drag_end(glib::clone!(
+        #[strong]
+        keyboard,
+        move |_, _, _| {
+            if let Some(choices) = stop()
+                && choices.now != choices.start
+            {
+                (keyboard.send)(Press::Swap(typed.get(), choices.chars[choices.now]));
+            }
+        }
+    ));
+    key.add_controller(drag);
 }
 
 /// Draws a path, on a grid of 24 by 24, in the color of the text.
@@ -361,10 +616,19 @@ mod tests {
         assert_eq!(locked.typed(), locked);
         assert_eq!(locked.shift(false), start);
 
-        let symbols = locked.page(SYMBOLS);
+        let symbols = locked.page();
         assert_eq!(symbols.char(0, 0), '1');
         assert_eq!(symbols.shift(false).typed().char(0, 0), '~');
-        assert_eq!(symbols.page(ACCENTS).char(0, 0), 'á');
-        assert_eq!(symbols.page(SYMBOLS), start);
+        assert_eq!(symbols.page(), start);
+    }
+
+    #[test]
+    fn held_letters() {
+        assert_eq!(held('e'), ['e', 'é', 'è', 'ê', 'ë']);
+        assert_eq!(held('C'), ['C', 'Ç']);
+        assert_eq!(held('S'), ['S', 'ẞ']);
+        for nothing in ['q', '1', '~', ' '] {
+            assert!(held(nothing).is_empty(), "{nothing}");
+        }
     }
 }

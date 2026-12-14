@@ -144,17 +144,11 @@ pub fn open(app: &adw::Application) {
         .valign(gtk::Align::Center)
         .build();
 
-    let keyboard = icon_button("input-keyboard-symbolic", "Touch keyboard");
-    keyboard.set_focus_on_click(false);
     session.set_valign(gtk::Align::Start);
-    let power = icon_button("system-shutdown-symbolic", "Power");
-    power.set_focus_on_click(false);
+    let power = corner_button("system-shutdown-symbolic", "Power");
     let buttons = row();
     buttons.set_valign(gtk::Align::Start);
-    // As tall as the session picker, so they line up.
-    buttons.set_height_request(64);
     buttons.append(&status::new());
-    buttons.append(&keyboard);
     buttons.append(&power);
     let clock = clock();
     let bar = gtk::CenterBox::builder()
@@ -181,13 +175,21 @@ pub fn open(app: &adw::Application) {
         .build();
     let keys = gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::SlideUp)
-        .vexpand(true)
         .valign(gtk::Align::End)
         .build();
+    let keyboard = corner_button("input-keyboard-symbolic", "Keyboard");
+    keyboard.set_halign(gtk::Align::End);
+    keyboard.set_valign(gtk::Align::End);
+    keyboard.set_margin_end(12);
+    keyboard.set_margin_bottom(12);
+    // The open keyboard covers the button, and has its own key to close it.
+    keys.bind_property("reveal-child", &keyboard, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     // Keeps the keyboard's room free while it's closed, so nothing moves when it opens.
-    let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    room.set_vexpand(false);
-    room.append(&keys);
+    let room = gtk::Overlay::builder().child(&keyboard).build();
+    room.add_overlay(&keys);
     let screen = gtk::Box::new(gtk::Orientation::Vertical, 0);
     screen.append(&scroll);
     screen.append(&room);
@@ -260,14 +262,18 @@ pub fn open(app: &adw::Application) {
 
     ui.select_session();
     ui.show_selected();
-    // The carousel can't move before it has a size.
-    ui.carousel.connect_map(glib::clone!(
+    // Before the carousel has a size, it would stop at the first user and report them as chosen.
+    ui.carousel.add_tick_callback(glib::clone!(
         #[strong]
         ui,
-        move |carousel| {
+        move |carousel, _| {
+            if carousel.width() == 0 {
+                return glib::ControlFlow::Continue;
+            }
             if let Some(face) = ui.faces.get(ui.selected.get()) {
                 carousel.scroll_to(face, false);
             }
+            glib::ControlFlow::Break
         }
     ));
     ui.carousel.connect_position_notify(glib::clone!(
@@ -359,7 +365,11 @@ pub fn open(app: &adw::Application) {
     keyboard.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        move |_| ui.keys.set_reveal_child(!ui.keys.reveals_child())
+        move |_| {
+            // The button disappears, so it can't keep the focus.
+            ui.focus_answer();
+            ui.keys.set_reveal_child(true);
+        }
     ));
     let touch = gtk::GestureClick::builder()
         .touch_only(true)
@@ -519,6 +529,15 @@ impl Ui {
                 let mut at = entry.position();
                 entry.insert_text(c.encode_utf8(&mut [0; 4]), &mut at);
                 entry.set_position(at);
+            }
+            Press::Swap(old, new) => {
+                let at = entry.position();
+                let before = usize::try_from(at - 1).ok();
+                // Another finger may have typed meanwhile, or the entry been cleared.
+                if before.and_then(|i| entry.text().chars().nth(i)) == Some(old) {
+                    entry.delete_text(at - 1, at);
+                    self.press(Press::Char(new));
+                }
             }
             Press::Backspace if entry.selection_bounds().is_some() => entry.delete_selection(),
             Press::Backspace => {
@@ -913,6 +932,20 @@ fn icon_button(icon: &str, label: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.set_valign(gtk::Align::Center);
     name(&button, label);
+    button
+}
+
+/// As tall as the session picker, with the icon on the right, after the name.
+fn corner_button(icon: &str, label: &str) -> gtk::Button {
+    let content = row();
+    content.append(&gtk::Label::new(Some(label)));
+    content.append(&gtk::Image::from_icon_name(icon));
+    let button = gtk::Button::builder()
+        .child(&content)
+        .css_classes(["corner"])
+        .focus_on_click(false)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
     button
 }
 

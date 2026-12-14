@@ -1,7 +1,7 @@
 # AGENTS.md
 
 adamite-greeter is a graphical, touch-friendly login window for Adamite. It runs on greetd, inside the
-phoc compositor, and has its own touch keyboard. It is written in Rust with GTK 4 and
+Cage compositor, and has its own touch keyboard. It is written in Rust with GTK 4 and
 libadwaita (gtk4-rs bindings).
 
 Read [HANDOFF.md](HANDOFF.md) before starting work. It holds the full requirements, the checked facts
@@ -30,8 +30,8 @@ The same window has to work on every screen size in this range, always 16:9. The
   physical keyboard.
 - Check every interface change at both ends of the range and at a laptop size in between, with touch
   only and with keyboard only.
-- phoc picks the scale from the screen size: 2 at 7 inches, 1 at 27 inches. Don't hard-code a scale in
-  the greeter.
+- `data/adamite-greeter-session` picks the scale from the screen size: 2 at 7 inches, 1 at 27 inches.
+  Cage doesn't do this by itself. Don't hard-code a scale in the greeter.
 
 ## Scope
 
@@ -41,14 +41,16 @@ The same window has to work on every screen size in this range, always 16:9. The
 - No Qt. No new dependency, crates included, without a reason written in HANDOFF.md.
 - The touch keyboard is built in (`src/keyboard.rs`). Don't add Stevia, `ibus` or Maliit.
 
-## phoc and the touch keyboard
+## Cage and the touch keyboard
 
 - Opening or closing the keyboard must not move anything. The greeter always keeps its room free.
 - Keys act when pressed, not when released, and have no gaps between them. Fast typing depends on it.
+  Only choosing an accent waits for the release, and then it replaces the letter already typed.
 - The keyboard must reach every printable ASCII character. A test checks this.
 - No control outside the password box may take the focus when pressed (`set_focus_on_click(false)`), or
   typing on a physical keyboard afterwards would do nothing.
-- phoc needs the `mutter-common` package, or it crashes.
+- Start Cage with `-m last`, or the window is stretched across all screens, and with `-s`, or there is
+  no way to a text login.
 
 ## Security
 
@@ -57,7 +59,7 @@ The same window has to work on every screen size in this range, always 16:9. The
 - Never log, save or print a password or PAM response, including in debug output and crash reports.
   The password field keeps its text until Escape, also after switching users or a wrong password.
   Clear it when PAM asks another question, which may show its answer on screen.
-- The touch keyboard must not remember, suggest or log what was typed.
+- The touch keyboard must not remember, suggest or log what was typed, nor save who uses the PIN pad.
 - Nothing on the login screen may open a terminal or another program.
 - Treat usernames, session files and the state file as untrusted. Damaged state means default
   settings, not a crash.
