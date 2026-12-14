@@ -66,7 +66,10 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    the greeter's user.
 6. **Messages:** show what PAM sends, including wrong password, expired password and locked account.
    After a failure, let the user try again. The wrong password stays, selected, so typing replaces it.
-7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape.
+7. **Physical keyboard:** everything works with Tab, arrow keys, Enter and Escape. Alt with an arrow key,
+   or Super with H, J, K or L, moves between the rows of the page: session and power, users, password,
+   keyboard buttons. Up and down go to the first control of a row. On the users, left and right change
+   user. They also work in the session list and the power menu.
 8. **Look:** dark, with Adamite's turquoise. Readable and touch-friendly at every size from a 7-inch
    1080p screen to a 27-inch 4K monitor.
 9. **Clock:** the time, large, in the top center, with the date below it. 24 hours, in the system's

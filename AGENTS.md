@@ -95,6 +95,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 ## Interface
 
 - Everything must work with touch alone, and with Tab, arrow keys, Enter and Escape alone.
+- Alt with an arrow key, or Super with H, J, K or L, moves around the page. Add new controls to the rows in
+  `move_focus`, and call `on_direction` for anything that opens on top of the window.
 - Dark, with Adamite's turquoise.
 - Give every control an accessible name.
 

@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib, pango};
+use gtk::{DirectionType, gdk, gio, glib, pango};
 
 use crate::greetd::{Client, Error, Reply};
 use crate::keyboard::{self, LETTERS_VIEW, PIN_VIEW, Press};
@@ -35,6 +35,11 @@ struct Ui {
     peek: gtk::ToggleButton,
     submit: gtk::Button,
     message: gtk::Label,
+    power: gtk::Button,
+    /// Opens and closes the touch keyboard.
+    keyboard: gtk::Button,
+    /// Switches the open keyboard between letters and the PIN pad.
+    view: gtk::Button,
     /// The touch keyboard.
     keys: gtk::Revealer,
     users: Vec<User>,
@@ -250,7 +255,6 @@ pub fn open(start: Start) {
         .sync_create()
         .build();
     let keyboard = corner_button("input-keyboard-symbolic", "Keyboard");
-    // Switches the open keyboard between letters and the PIN pad.
     let view = gtk::Button::builder()
         .label("PIN")
         .css_classes(["corner"])
@@ -300,6 +304,9 @@ pub fn open(start: Start) {
         peek,
         submit,
         message,
+        power,
+        keyboard,
+        view,
         keys,
         users,
         selected: Cell::new(selected),
@@ -366,8 +373,40 @@ pub fn open(start: Start) {
         }
     ));
     ui.carousel.add_controller(arrows);
-    // Or the list would keep the focus, and typing the password would do nothing.
+    on_direction(
+        &ui.window,
+        glib::clone!(
+            #[strong]
+            ui,
+            move |direction| ui.move_focus(direction)
+        ),
+    );
     if let Some(list) = ui.session.last_child().and_downcast::<gtk::Popover>() {
+        if let Some(rows) = find::<gtk::ListView>(list.upcast_ref())
+            && let Some(chosen) = rows.model().and_downcast::<gtk::SingleSelection>()
+        {
+            // Or the first arrow key would go to the first row, not to the one next to the chosen one.
+            list.connect_show(glib::clone!(
+                #[weak]
+                rows,
+                #[weak]
+                chosen,
+                move |_| rows.scroll_to(chosen.selected(), gtk::ListScrollFlags::FOCUS, None)
+            ));
+            on_direction(&list, move |direction| {
+                let i = match direction {
+                    DirectionType::Up => chosen.selected().wrapping_sub(1),
+                    DirectionType::Down => chosen.selected().wrapping_add(1),
+                    _ => return,
+                };
+                if i < chosen.n_items() {
+                    // Enter takes the selected row, not the focused one.
+                    let both = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+                    rows.scroll_to(i, both, None);
+                }
+            });
+        }
+        // Or the list would keep the focus, and typing the password would do nothing.
         list.connect_closed(glib::clone!(
             #[strong]
             ui,
@@ -402,7 +441,7 @@ pub fn open(start: Start) {
         }
     ));
     ui.entry.add_controller(keys);
-    keyboard.connect_clicked(glib::clone!(
+    ui.keyboard.connect_clicked(glib::clone!(
         #[strong]
         ui,
         move |_| ui.keys.set_reveal_child(!ui.keys.reveals_child())
@@ -417,7 +456,7 @@ pub fn open(start: Start) {
         move |_, _, _, _| ui.keys.set_reveal_child(true)
     ));
     ui.entry.add_controller(touch);
-    power.connect_clicked(glib::clone!(
+    ui.power.connect_clicked(glib::clone!(
         #[strong]
         ui,
         move |_| ui.power_menu()
@@ -435,7 +474,7 @@ pub fn open(start: Start) {
                 move |press| ui.press(press)
             ));
             let is_pin = |keys: &gtk::Stack| keys.visible_child_name().as_deref() == Some(PIN_VIEW);
-            view.connect_clicked(glib::clone!(
+            ui.view.connect_clicked(glib::clone!(
                 #[weak]
                 keys,
                 move |_| keys.set_visible_child_name(if is_pin(&keys) {
@@ -446,8 +485,8 @@ pub fn open(start: Start) {
             ));
             keys.connect_visible_child_name_notify(glib::clone!(
                 #[strong]
-                view,
-                move |keys| view.set_label(if is_pin(keys) { "abc" } else { "PIN" })
+                ui,
+                move |keys| ui.view.set_label(if is_pin(keys) { "abc" } else { "PIN" })
             ));
             let keys = adw::Clamp::builder()
                 .maximum_size(1100)
@@ -584,9 +623,52 @@ impl Ui {
         }
     }
 
+    /// Moves over the page by its rows. GTK's own search gets stuck on the button on top of the entry.
+    fn move_focus(self: &Rc<Self>, direction: DirectionType) {
+        let i = self.selected.get();
+        match direction {
+            DirectionType::Left if self.in_carousel() => return self.choose(i.saturating_sub(1)),
+            DirectionType::Right if self.in_carousel() => return self.choose(i + 1),
+            _ => {}
+        }
+        let mut rows: Vec<Vec<&gtk::Widget>> = vec![
+            vec![self.session.upcast_ref(), self.power.upcast_ref()],
+            self.faces
+                .get(i)
+                .map(|f| f.upcast_ref())
+                .into_iter()
+                .collect(),
+            vec![
+                self.entry.upcast_ref(),
+                self.peek.upcast_ref(),
+                self.submit.upcast_ref(),
+            ],
+            vec![self.view.upcast_ref(), self.keyboard.upcast_ref()],
+        ];
+        for row in &mut rows {
+            row.retain(|w| w.is_mapped() && w.is_sensitive());
+        }
+        rows.retain(|row| !row.is_empty());
+        let here = rows.iter().enumerate().find_map(|(y, row)| {
+            let x = row.iter().position(|w| has_focus(*w))?;
+            Some((y, x))
+        });
+        let Some((y, x)) = here else {
+            return self.focus_answer();
+        };
+        let next = match direction {
+            DirectionType::Left => x.checked_sub(1).map(|x| rows[y][x]),
+            DirectionType::Right => rows[y].get(x + 1).copied(),
+            DirectionType::Up => y.checked_sub(1).map(|y| rows[y][0]),
+            _ => rows.get(y + 1).map(|row| row[0]),
+        };
+        if let Some(next) = next {
+            next.grab_focus();
+        }
+    }
+
     fn in_carousel(&self) -> bool {
-        let flags = self.carousel.state_flags();
-        flags.contains(gtk::StateFlags::FOCUS_WITHIN)
+        has_focus(&self.carousel)
     }
 
     /// Selects what this user chose last time, or the default.
@@ -872,6 +954,16 @@ impl Ui {
             .focus_widget(&cancel)
             .build();
         dialog.add_css_class("power");
+        on_direction(
+            &dialog,
+            glib::clone!(
+                #[weak]
+                dialog,
+                move |direction| {
+                    dialog.child_focus(direction);
+                }
+            ),
+        );
         cancel.connect_clicked(glib::clone!(
             #[weak]
             dialog,
@@ -912,6 +1004,52 @@ impl Ui {
             choices.append(&button);
         }
         dialog.present(Some(&self.window));
+    }
+}
+
+fn has_focus(widget: &impl IsA<gtk::Widget>) -> bool {
+    let flags = widget.state_flags();
+    flags.contains(gtk::StateFlags::FOCUS_WITHIN)
+}
+
+/// The first widget of this kind inside another.
+fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    let mut children = std::iter::successors(widget.first_child(), |w| w.next_sibling());
+    children.find_map(|w| w.clone().downcast().ok().or_else(|| find(&w)))
+}
+
+/// Calls `go` for the shortcuts that move the focus. What opens on top of the window needs its own,
+/// because GTK keeps all keys there.
+fn on_direction(widget: &impl IsA<gtk::Widget>, go: impl Fn(DirectionType) + 'static) {
+    let keys = gtk::EventControllerKey::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    keys.connect_key_pressed(move |keys, key, _, held| {
+        let Some(direction) = direction(key, held) else {
+            return glib::Propagation::Proceed;
+        };
+        // GTK only shows where the focus is after Tab or a plain arrow key.
+        let root = keys.widget().and_then(|w| w.root());
+        if let Some(window) = root.and_downcast::<gtk::Window>() {
+            window.set_focus_visible(true);
+        }
+        go(direction);
+        glib::Propagation::Stop
+    });
+    widget.add_controller(keys);
+}
+
+/// Where Alt with an arrow key, or Super with H, J, K or L, moves the focus.
+fn direction(key: gdk::Key, held: gdk::ModifierType) -> Option<DirectionType> {
+    use DirectionType::{Down, Left, Right, Up};
+    use gdk::ModifierType as Held;
+    let modifiers = Held::CONTROL_MASK | Held::SHIFT_MASK | Held::ALT_MASK | Held::SUPER_MASK;
+    match (held & modifiers, key.to_lower()) {
+        (Held::ALT_MASK, gdk::Key::Left) | (Held::SUPER_MASK, gdk::Key::h) => Some(Left),
+        (Held::ALT_MASK, gdk::Key::Down) | (Held::SUPER_MASK, gdk::Key::j) => Some(Down),
+        (Held::ALT_MASK, gdk::Key::Up) | (Held::SUPER_MASK, gdk::Key::k) => Some(Up),
+        (Held::ALT_MASK, gdk::Key::Right) | (Held::SUPER_MASK, gdk::Key::l) => Some(Right),
+        _ => None,
     }
 }
 
@@ -1108,5 +1246,31 @@ fn name(widget: &impl IsA<gtk::Accessible>, label: &str) {
     widget.update_property(&[gtk::accessible::Property::Label(label)]);
     if let Some(button) = widget.dynamic_cast_ref::<gtk::Button>() {
         button.set_tooltip_text(Some(label));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_shortcuts_move_the_focus() {
+        use gdk::{Key, ModifierType as Held};
+        let (alt, sup) = (Held::ALT_MASK, Held::SUPER_MASK);
+        assert_eq!(direction(Key::Left, alt), Some(DirectionType::Left));
+        assert_eq!(direction(Key::j, sup), Some(DirectionType::Down));
+        // Caps Lock makes it a capital.
+        let caps = sup | Held::LOCK_MASK;
+        assert_eq!(direction(Key::K, caps), Some(DirectionType::Up));
+        // Letters of a password, and the shortcuts that switch to a text login.
+        for (key, held) in [
+            (Key::h, Held::empty()),
+            (Key::H, Held::SHIFT_MASK),
+            (Key::h, alt),
+            (Key::Left, Held::empty()),
+            (Key::Left, alt | Held::CONTROL_MASK),
+        ] {
+            assert_eq!(direction(key, held), None);
+        }
     }
 }
