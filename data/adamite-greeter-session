@@ -17,11 +17,25 @@ case $cards in
     " card"*" card"* | "") ;;
     *) export WLR_RENDERER=pixman WLR_DRM_DEVICES="/dev/dri/${cards# }" ;;
 esac
+# Whether these layouts and their variants exist, both separated by commas. With one that doesn't, Cage would
+# ignore the keyboard, even the keys for a text login.
+known() {
+    layouts=$1, variants=$2,
+    while [ "$layouts" ]; do
+        variant=${variants%%,*}
+        grep -qsF "xkb_symbols \"${variant:+$variant\"}" \
+            "/etc/xkb/symbols/${layouts%%,*}" "/usr/share/X11/xkb/symbols/${layouts%%,*}" || return
+        layouts=${layouts#*,} variants=${variants#*,}
+    done
+}
 # The keyboard layout, from where localectl or else the installer saved it. Cage would always take US, and a
 # right password would come out wrong. Not run as a script, or a mistake in the file would end this one.
 for file in /etc/vconsole.conf /etc/X11/xorg.conf.d/00-keyboard.conf; do
     layout=$(sed -nE 's/^\s*(Option\s+")?Xkb(Layout|Model|Variant|Options)"?[= \t]\s*["'\'']?([a-z0-9_,:()+.-]+)["'\'']?\s*$/XKB_DEFAULT_\U\2\E=\3/Ip' "$file" 2>/dev/null)
-    case $layout in *_LAYOUT=*) export $layout; break ;; esac
+    case $layout in *_LAYOUT=*) ;; *) continue ;; esac
+    export $layout
+    known "$XKB_DEFAULT_LAYOUT" "$XKB_DEFAULT_VARIANT" && break
+    unset XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
 done
 # GTK would otherwise:
 # - ask the desktop portal for settings, which starts it and several other programs, and wait up to 25 s

@@ -356,7 +356,7 @@ pub fn new(send: impl Fn(Press) + 'static) -> (gtk::Stack, impl Fn(Button)) {
 
 /// Only numbers, in the order of a phone, and which button of a game controller presses which key. The
 /// digits have the same ones as in Windows.
-fn pin_pad(keyboard: &Rc<Keyboard>) -> (adw::Clamp, Vec<(Button, gtk::Button)>) {
+fn pin_pad(keyboard: &Rc<Keyboard>) -> (gtk::Grid, Vec<(Button, gtk::Button)>) {
     let grid = gtk::Grid::builder()
         .column_homogeneous(true)
         .row_homogeneous(true)
@@ -390,12 +390,7 @@ fn pin_pad(keyboard: &Rc<Keyboard>) -> (adw::Clamp, Vec<(Button, gtk::Button)>) 
     for (button, key) in &keys {
         add_badge(key, *button);
     }
-    let pad = adw::Clamp::builder()
-        .maximum_size(600)
-        .tightening_threshold(600)
-        .child(&grid)
-        .build();
-    (pad, keys)
+    (grid, keys)
 }
 
 /// A small picture of a button of a game controller, for the corner of what it presses. It only shows
@@ -420,6 +415,7 @@ pub fn badge(button: Button) -> gtk::Widget {
         Button::X => letters("X"),
         Button::Y => letters("Y"),
         Button::A => letters("A"),
+        Button::B => letters("B"),
         Button::Released => letters(""),
     };
     badge.add_css_class("badge");
@@ -724,6 +720,12 @@ fn icon(path: &'static str, turn: f64) -> gtk::DrawingArea {
         );
         cr.translate(f64::from(width) / 2.0, f64::from(height) / 2.0);
         cr.rotate(turn.to_radians());
+        // Grows with the keyboard, so with the window. A badge has no room for that.
+        let window = area.root().map_or(0, |window| window.height());
+        let size = (f64::from(window) / 540.0)
+            .min(f64::from(height) / 24.0)
+            .max(1.0);
+        cr.scale(size, size);
         cr.translate(-12.0, -12.0);
         cr.set_line_width(2.0);
         cr.set_line_join(gtk::cairo::LineJoin::Round);

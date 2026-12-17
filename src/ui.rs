@@ -1,10 +1,11 @@
 //! The login window and the conversation behind it.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{DirectionType, gdk, gio, glib, pango};
@@ -19,6 +20,8 @@ use crate::users::{self, User};
 
 const SESSIONS: &str = "/usr/share/wayland-sessions";
 const DEFAULT_SESSION: &str = "hyprland";
+/// The screen turns off after this long without a touch, a key, the mouse or a controller.
+const IDLE: Duration = Duration::from_secs(120);
 
 struct Ui {
     window: adw::Window,
@@ -60,6 +63,14 @@ struct Ui {
     asking: Cell<bool>,
     /// PAM accepted the user without asking anything, and the arrow hasn't been pressed yet.
     ready: Cell<bool>,
+    /// The last touch, key, or anything else from a person.
+    used: Cell<Instant>,
+    /// The name and scale of the screen that was turned off last.
+    screen: RefCell<Option<(String, f64)>>,
+    /// The screen is being turned off or on.
+    switching: Cell<bool>,
+    /// Waits for the mouse while the screen is off.
+    mouse: RefCell<Option<gio::Subprocess>>,
 }
 
 /// What the window shows, and the login of the last user, which is already on its way.
@@ -271,19 +282,25 @@ pub fn open(start: Start) {
         .css_classes(["corner", "view"])
         .focus_on_click(false)
         .build();
-    let view_place = gtk::Overlay::builder().child(&view).build();
-    let badge = keyboard::badge(Button::Menu);
-    badge.set_valign(gtk::Align::Center);
-    view_place.add_overlay(&badge);
+    let view_place = badged(&view, &[keyboard::badge(Button::Menu)]);
     keys.bind_property("reveal-child", &view_place, "visible")
         .sync_create()
         .build();
+    let (open, close) = (keyboard::badge(Button::Menu), keyboard::badge(Button::B));
+    keys.bind_property("reveal-child", &open, "visible")
+        .sync_create()
+        .invert_boolean()
+        .build();
+    keys.bind_property("reveal-child", &close, "visible")
+        .sync_create()
+        .build();
+    let keyboard_place = badged(&keyboard, &[open, close]);
     let on_top = row();
     on_top.set_halign(gtk::Align::End);
     on_top.set_margin_end(12);
     on_top.set_margin_bottom(12);
     on_top.append(&view_place);
-    on_top.append(&keyboard);
+    on_top.append(&keyboard_place);
     let corner = gtk::Box::new(gtk::Orientation::Vertical, 0);
     corner.set_halign(gtk::Align::End);
     corner.set_valign(gtk::Align::End);
@@ -334,6 +351,10 @@ pub fn open(start: Start) {
         wait: RefCell::default(),
         asking: Cell::default(),
         ready: Cell::default(),
+        used: Cell::new(Instant::now()),
+        screen: RefCell::default(),
+        switching: Cell::default(),
+        mouse: RefCell::default(),
     });
 
     ui.select_session();
@@ -396,31 +417,25 @@ pub fn open(start: Start) {
             move |direction| ui.move_focus(direction)
         ),
     );
-    if let Some(list) = ui.session.last_child().and_downcast::<gtk::Popover>() {
-        if let Some(rows) = find::<gtk::ListView>(list.upcast_ref())
-            && let Some(chosen) = rows.model().and_downcast::<gtk::SingleSelection>()
-        {
-            // Or the first arrow key would go to the first row, not to the one next to the chosen one.
-            list.connect_show(glib::clone!(
-                #[weak]
-                rows,
-                #[weak]
-                chosen,
-                move |_| rows.scroll_to(chosen.selected(), gtk::ListScrollFlags::FOCUS, None)
-            ));
-            on_direction(&list, move |direction| {
-                let i = match direction {
-                    DirectionType::Up => chosen.selected().wrapping_sub(1),
-                    DirectionType::Down => chosen.selected().wrapping_add(1),
-                    _ => return,
-                };
-                if i < chosen.n_items() {
-                    // Enter takes the selected row, not the focused one.
-                    let both = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
-                    rows.scroll_to(i, both, None);
-                }
-            });
-        }
+    ui.turn_off_when_idle();
+    if let Some((list, rows, chosen)) = ui.session_list() {
+        ui.wake_from(&list);
+        // Or the first arrow key would go to the first row, not to the one next to the chosen one.
+        list.connect_show(glib::clone!(
+            #[weak]
+            rows,
+            #[weak]
+            chosen,
+            move |_| rows.scroll_to(chosen.selected(), gtk::ListScrollFlags::FOCUS, None)
+        ));
+        on_direction(
+            &list,
+            glib::clone!(
+                #[strong]
+                ui,
+                move |direction| ui.move_in_list(direction)
+            ),
+        );
         // Or the list would keep the focus, and typing the password would do nothing.
         list.connect_closed(glib::clone!(
             #[strong]
@@ -503,20 +518,27 @@ pub fn open(start: Start) {
                 ui,
                 move |keys| ui.view.set_label(if is_pin(keys) { "abc" } else { "PIN" })
             ));
+            // The first time it's the PIN pad, where a controller has a button for every key.
+            let opened = Cell::new(false);
             let press = glib::clone!(
                 #[strong]
                 ui,
                 #[weak]
                 keys,
-                move |button| match button {
+                move |button, stick| match button {
                     Button::Released => controller(button),
-                    _ if ui.window.visible_dialog().is_some() => {}
+                    _ if ui.wake() => {}
+                    _ if ui.navigate(button) => {}
                     _ if !ui.keys.reveals_child() => {
-                        // Nobody sees yet which button is which, so the first one only opens the pad.
-                        keys.set_visible_child_name(PIN_VIEW);
+                        if !opened.replace(true) {
+                            keys.set_visible_child_name(PIN_VIEW);
+                        }
                         ui.keys.set_reveal_child(true);
                     }
+                    Button::B => ui.keys.set_reveal_child(false),
                     Button::Menu => ui.view.emit_clicked(),
+                    // There every direction is a digit, and a stick is moved too easily.
+                    _ if stick && is_pin(&keys) => {}
                     _ => controller(button),
                 }
             );
@@ -531,13 +553,8 @@ pub fn open(start: Start) {
             );
             // The first picture doesn't wait for this.
             glib::idle_add_local_once(move || gamepad::watch(press, connected));
-            let keys = adw::Clamp::builder()
-                .maximum_size(1100)
-                .tightening_threshold(1100)
-                .css_classes(["keys"])
-                .height_request(room.height_request())
-                .child(&keys)
-                .build();
+            keys.add_css_class("keys");
+            keys.set_height_request(room.height_request());
             ui.keys.set_child(Some(&keys));
         }
     );
@@ -554,8 +571,9 @@ pub fn open(start: Start) {
         #[strong(rename_to = keys)]
         ui.keys,
         move |height| {
-            // Four rows of 48 or 60 pixels, and a margin.
-            let keyboard = if height < 700 { 200 } else { 248 };
+            // It's as wide as the screen, so this keeps the shape of its keys: four rows of 48 pixels, and a
+            // margin, on a 7-inch screen.
+            let keyboard = height * 200 / 540;
             room.set_height_request(keyboard);
             for revealer in [&keys, &lift] {
                 if let Some(child) = revealer.child() {
@@ -572,6 +590,11 @@ pub fn open(start: Start) {
                 resize_avatar(avatar, picture);
             }
             clock.set_css_classes(&["clock", "numeric", time]);
+            keys.set_css_classes(match height {
+                ..700 => &[],
+                700..1800 => &["medium"],
+                _ => &["large"],
+            });
         }
     );
     // Cage makes the window as large as the screen. Knowing it now spares the first frame a new layout.
@@ -708,6 +731,211 @@ impl Ui {
         if let Some(next) = next {
             next.grab_focus();
         }
+    }
+
+    /// Moves through the open list of sessions.
+    fn move_in_list(&self, direction: DirectionType) {
+        let Some((_, rows, chosen)) = self.session_list() else {
+            return;
+        };
+        let i = match direction {
+            DirectionType::Up => chosen.selected().wrapping_sub(1),
+            DirectionType::Down => chosen.selected().wrapping_add(1),
+            _ => return,
+        };
+        if i < chosen.n_items() {
+            // Enter takes the selected row, not the focused one.
+            let both = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+            rows.scroll_to(i, both, None);
+        }
+    }
+
+    fn session_list(&self) -> Option<(gtk::Popover, gtk::ListView, gtk::SingleSelection)> {
+        let list = self.session.last_child().and_downcast::<gtk::Popover>()?;
+        let rows = find::<gtk::ListView>(list.upcast_ref())?;
+        let chosen = rows.model().and_downcast()?;
+        Some((list, rows, chosen))
+    }
+
+    /// Moves around with a game controller, unless it's typing. Returns whether the button was for this.
+    fn navigate(self: &Rc<Self>, button: Button) -> bool {
+        let dialog = self.window.visible_dialog();
+        let list = self.session_list().map(|(list, ..)| list);
+        let list = list.filter(|list| list.is_visible());
+        // These two open on top of everything, also the keyboard.
+        let on_top = dialog.is_some() || list.is_some();
+        if !on_top && self.keys.reveals_child() {
+            return false;
+        }
+        let direction = match button {
+            Button::Up => DirectionType::Up,
+            Button::Left => DirectionType::Left,
+            Button::Down => DirectionType::Down,
+            Button::Right => DirectionType::Right,
+            // Opens the keyboard.
+            Button::A if !on_top && has_focus(&self.entry) => return false,
+            Button::A => {
+                if let Some(here) = GtkWindowExt::focus(&self.window) {
+                    here.activate();
+                }
+                return true;
+            }
+            Button::B => {
+                if let Some(list) = list {
+                    list.popdown();
+                } else if let Some(dialog) = dialog {
+                    dialog.close();
+                }
+                return true;
+            }
+            _ => return on_top,
+        };
+        self.window.set_focus_visible(true);
+        if list.is_some() {
+            self.move_in_list(direction);
+        } else if let Some(dialog) = dialog {
+            dialog.child_focus(direction);
+        } else {
+            self.move_focus(direction);
+        }
+        true
+    }
+
+    /// Lets any input inside this widget turn the screen on, instead of what it would do. Like
+    /// `on_direction`, what opens on top of the window needs its own.
+    fn wake_from(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>) {
+        let input = gtk::EventControllerLegacy::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        input.connect_event(glib::clone!(
+            #[strong(rename_to = ui)]
+            self,
+            move |_, event| {
+                use gdk::EventType as Type;
+                let person = match event.event_type() {
+                    // GTK makes up movements of a still mouse after drawing. Those have no time.
+                    Type::MotionNotify => event.time() != 0,
+                    Type::KeyPress
+                    | Type::ButtonPress
+                    | Type::Scroll
+                    | Type::TouchBegin
+                    | Type::TouchUpdate => true,
+                    _ => false,
+                };
+                if person && ui.wake() {
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        widget.add_controller(input);
+    }
+
+    fn turn_off_when_idle(self: &Rc<Self>) {
+        self.wake_from(&self.window);
+        glib::timeout_add_seconds_local(
+            5,
+            glib::clone!(
+                #[strong(rename_to = ui)]
+                self,
+                move || {
+                    // Someone may be using a text login, and the screen is theirs meanwhile.
+                    if !gamepad::on_screen() {
+                        ui.used.set(Instant::now());
+                    } else if ui.used.get().elapsed() >= IDLE {
+                        ui.turn_off();
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    fn monitor(&self) -> Option<gdk::Monitor> {
+        let display = gtk::prelude::WidgetExt::display(&self.window);
+        display.monitors().item(0).and_downcast()
+    }
+
+    fn turn_off(self: &Rc<Self>) {
+        // Without one it's already off.
+        let Some(screen) = self.monitor() else {
+            return;
+        };
+        let Some(name) = screen.connector() else {
+            return;
+        };
+        // An open list keeps all keys to itself, so they wouldn't turn the screen on.
+        close_popovers(self.window.upcast_ref());
+        // Or it would still be on Restart, for example, without showing it.
+        if let Some(power) = self.window.visible_dialog() {
+            power.close();
+        }
+        self.screen
+            .replace(Some((name.to_string(), screen.scale())));
+        self.switch_screen(&["--output", &name, "--off"]);
+        self.wait_for_mouse();
+    }
+
+    /// Cage doesn't tell the window about the mouse while there's no screen to point at, but it does tell
+    /// swayidle. That prints a line as soon as someone is there.
+    fn wait_for_mouse(self: &Rc<Self>) {
+        let command = ["swayidle", "timeout", "1", "true", "resume", "echo"].map(OsStr::new);
+        let waiting = match gio::Subprocess::newv(&command, gio::SubprocessFlags::STDOUT_PIPE) {
+            Ok(waiting) => waiting,
+            Err(e) => return eprintln!("the mouse can't turn the screen on: {e}"),
+        };
+        // A game controller may have turned it on last time, which swayidle doesn't see.
+        if let Some(old) = self.mouse.replace(Some(waiting.clone())) {
+            old.force_exit();
+        }
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            let Some(output) = waiting.stdout_pipe() else {
+                return;
+            };
+            let line = output.read_bytes_future(1, glib::Priority::DEFAULT).await;
+            // Nothing means that it was stopped.
+            if line.is_ok_and(|line| !line.is_empty()) {
+                ui.wake();
+                waiting.force_exit();
+            }
+        });
+    }
+
+    /// Notes that someone is there. If the screen is off it goes on, and this returns true: they couldn't
+    /// see what they pressed, so it must not do anything else.
+    fn wake(self: &Rc<Self>) -> bool {
+        self.used.set(Instant::now());
+        // Not what was asked of Cage last, but what it did: it also turns screens on by itself, when another
+        // one is unplugged.
+        if self.monitor().is_some() {
+            return false;
+        }
+        let Some((name, scale)) = self.screen.borrow().clone() else {
+            return false;
+        };
+        self.switch_screen(&["--output", &name, "--on", "--scale", &scale.to_string()]);
+        true
+    }
+
+    /// If it doesn't work, the next key or touch tries again.
+    fn switch_screen(self: &Rc<Self>, how: &[&str]) {
+        if self.switching.replace(true) {
+            return;
+        }
+        let command: Vec<_> = ["wlr-randr"].iter().chain(how).map(OsStr::new).collect();
+        let started = gio::Subprocess::newv(&command, gio::SubprocessFlags::NONE);
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            let done = match started {
+                Ok(started) => started.wait_check_future().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = done {
+                eprintln!("can't turn the screen off or on: {e}");
+            }
+            ui.switching.set(false);
+        });
     }
 
     fn in_carousel(&self) -> bool {
@@ -997,6 +1225,7 @@ impl Ui {
             .focus_widget(&cancel)
             .build();
         dialog.add_css_class("power");
+        self.wake_from(&dialog);
         on_direction(
             &dialog,
             glib::clone!(
@@ -1047,6 +1276,30 @@ impl Ui {
             choices.append(&button);
         }
         dialog.present(Some(&self.window));
+    }
+}
+
+/// A button with pictures of controller buttons after its name.
+fn badged(button: &gtk::Button, badges: &[gtk::Widget]) -> gtk::Overlay {
+    let place = gtk::Overlay::builder()
+        .child(button)
+        .css_classes(["badged"])
+        .build();
+    for badge in badges {
+        badge.set_valign(gtk::Align::Center);
+        place.add_overlay(badge);
+    }
+    place
+}
+
+fn close_popovers(widget: &gtk::Widget) {
+    if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+        popover.popdown();
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        close_popovers(&widget);
+        child = widget.next_sibling();
     }
 }
 

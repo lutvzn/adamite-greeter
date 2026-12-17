@@ -24,7 +24,8 @@ The same window has to work on every screen size in this range, always 16:9. The
   well in pixels on the monitor is about half as big on the 7-inch screen.
 - Everything, including the open touch keyboard, must fit on the 7-inch screen without covering the
   focused field. Keys and buttons must be easy to hit with a finger.
-- On the 27-inch monitor, keep the content at a sensible width instead of stretching it.
+- On the 27-inch monitor, keep the content at a sensible width instead of stretching it. Only the touch
+  keyboard fills the whole width, and its height and text grow along.
 - Use layouts that adapt, not fixed positions or one layout per device.
 - Make every control touch-friendly at every size. Nothing may depend on hover, right-click or a
   physical keyboard.
@@ -35,8 +36,7 @@ The same window has to work on every screen size in this range, always 16:9. The
 
 ## Scope
 
-- Build the "Must have" list in HANDOFF.md first. Fingerprint login and moving around the page with
-  a controller belong to the second version. Typing with one, on the keyboard and the PIN pad, is built.
+- Build the "Must have" list in HANDOFF.md first. Fingerprint login belongs to the second version.
 - Don't add themes, wallpaper syncing, plugins, X11 sessions, remote login or automatic login.
 - No Qt. No new dependency, crates included, without a reason written in HANDOFF.md.
 - The touch keyboard is built in (`src/keyboard.rs`). Don't add Stevia, `ibus` or Maliit.
@@ -96,7 +96,10 @@ The same window has to work on every screen size in this range, always 16:9. The
 
 ## Interface
 
-- Everything must work with touch alone, and with Tab, arrow keys, Enter and Escape alone.
+- Everything must work with touch alone, with Tab, arrow keys, Enter and Escape alone, and with a game
+  controller alone (`navigate`).
+- What turns the screen on must not do anything else. New ways to press something have to ask `wake` first,
+  and what opens on top of the window needs `wake_from`.
 - Alt with an arrow key, or Super with H, J, K or L, moves around the page. Add new controls to the rows in
   `move_focus`, and call `on_direction` for anything that opens on top of the window.
 - Dark, with Adamite's turquoise.

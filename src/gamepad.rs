@@ -1,8 +1,11 @@
-//! The buttons of game controllers, for the touch keyboard. Cage doesn't pass them on, so this reads them from the
+//! The buttons and the left stick of game controllers. Cage doesn't pass them on, so this reads them from the
 //! kernel. logind lets the user of the active screen do that, which is the greeter's while it's open.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ffi::c_ulong;
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::rc::Rc;
 use std::{env, fs};
@@ -16,7 +19,7 @@ const AXIS: u16 = 3;
 const A: u16 = 0x130;
 const TRIGGER: u16 = 0x138;
 
-/// A button, by its name on an Xbox controller. `keyboard.rs` says what each one does.
+/// A button, by its name on an Xbox controller. `ui.rs` and `keyboard.rs` say what each one does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
     Up,
@@ -30,6 +33,7 @@ pub enum Button {
     X,
     Y,
     A,
+    B,
     View,
     Menu,
     /// None of them: one was let go.
@@ -40,13 +44,17 @@ pub enum Button {
 const EVENT: usize = 24;
 
 /// What a controller has, and which of its triggers are down.
-#[derive(Default)]
 struct Pad {
     /// The axes of the left and right trigger. Some controllers have buttons for them instead.
     triggers: Option<[u16; 2]>,
     down: [bool; 2],
     /// Sony's controllers name these two by their place, and the others by the letter on them.
     swapped: bool,
+    /// The lowest and highest value of the left stick, sideways and up and down.
+    range: Option<[(i32, i32); 2]>,
+    /// Where the left stick is, from -1 to 1, and the direction that counts as.
+    stick: [f64; 2],
+    tilt: Button,
 }
 
 impl Pad {
@@ -63,7 +71,39 @@ impl Pad {
             },
             down: [false; 2],
             swapped: vendor.trim() == "054c",
+            range: None,
+            stick: [0.0; 2],
+            tilt: Button::Released,
         })
+    }
+
+    /// The left stick as a D-pad. It has to go far to count, and stays that way until it's nearly back, or
+    /// a shaky hand would move twice.
+    fn tilt(&mut self, axis: usize, value: i32) -> Option<Button> {
+        let (low, high) = self.range?[axis];
+        let (low, high) = (f64::from(low), f64::from(high));
+        self.stick[axis] = (2.0 * f64::from(value) - low - high) / (high - low);
+        let [x, y] = self.stick;
+        let far = match self.tilt {
+            Button::Up => -y,
+            Button::Left => -x,
+            Button::Down => y,
+            Button::Right => x,
+            _ => 0.0,
+        };
+        if far > 0.4 {
+            return None;
+        }
+        let new = match () {
+            () if x.abs().max(y.abs()) < 0.6 => Button::Released,
+            () if x.abs() > y.abs() && x < 0.0 => Button::Left,
+            () if x.abs() > y.abs() => Button::Right,
+            () if y < 0.0 => Button::Up,
+            () => Button::Down,
+        };
+        let changed = new != self.tilt;
+        self.tilt = new;
+        changed.then_some(new)
     }
 
     fn press(&mut self, kind: u16, code: u16, value: i32) -> Option<Button> {
@@ -82,6 +122,9 @@ impl Pad {
                 (true, _) => Button::Rt,
             });
         }
+        if is_stick(kind, code) {
+            return self.tilt(code.into(), value);
+        }
         Some(match (kind, code, value) {
             (AXIS, 0x11, -1) | (KEY, 0x220, 1) => Button::Up,
             (AXIS, 0x10, -1) | (KEY, 0x222, 1) => Button::Left,
@@ -96,10 +139,31 @@ impl Pad {
             (KEY, 0x13a, 1) => Button::View,
             (KEY, 0x13b, 1) => Button::Menu,
             (KEY, A, 1) => Button::A,
+            (KEY, 0x131, 1) => Button::B,
             (AXIS, 0x10 | 0x11, 0) | (KEY, _, 0) => Button::Released,
             _ => return None,
         })
     }
+}
+
+fn is_stick(kind: u16, code: u16) -> bool {
+    kind == AXIS && code < 2
+}
+
+/// The lowest and highest value of the left stick, which only the kernel knows. Every controller differs.
+fn range(device: &Path) -> Option<[(i32, i32); 2]> {
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+    }
+    let device = File::open(device).ok()?;
+    let axis = |axis: c_ulong| {
+        // `struct input_absinfo`: the value, the lowest, the highest, and three more.
+        let mut info = [0_i32; 6];
+        // SAFETY: EVIOCGABS writes these 24 bytes, and the file is open.
+        let done = unsafe { ioctl(device.as_raw_fd(), 0x8018_4540 + axis, info.as_mut_ptr()) };
+        (done >= 0 && info[1] < info[2]).then_some((info[1], info[2]))
+    };
+    Some([axis(0)?, axis(1)?])
 }
 
 /// Whether a list of codes from /sys has this one. It's in hexadecimal words of 64 bits, the last one first.
@@ -111,7 +175,7 @@ fn has(codes: &str, code: u16) -> bool {
 
 /// Whether the login screen is showing, and not a text login. The window itself doesn't know: without a
 /// keyboard, it never counts as active.
-fn on_screen() -> bool {
+pub fn on_screen() -> bool {
     let Ok(ours) = env::var("XDG_VTNR") else {
         return true;
     };
@@ -119,9 +183,9 @@ fn on_screen() -> bool {
     shown.is_ok_and(|tty| tty.trim() == format!("tty{ours}"))
 }
 
-/// Calls `press` for every button that does something on the touch keyboard, and `connected` when the first
+/// Calls `press` for every button, and whether it was really the stick, and `connected` when the first
 /// controller comes or the last one goes.
-pub fn watch(press: impl Fn(Button) + 'static, connected: impl Fn(bool) + 'static) {
+pub fn watch(press: impl Fn(Button, bool) + 'static, connected: impl Fn(bool) + 'static) {
     let open = Rc::new(RefCell::new(HashSet::new()));
     let count = Rc::new(Cell::new(0));
     let (press, connected) = (Rc::new(press), Rc::new(connected));
@@ -144,7 +208,8 @@ pub fn watch(press: impl Fn(Button) + 'static, connected: impl Fn(bool) + 'stati
                 continue;
             };
             open.borrow_mut().insert(name.clone());
-            let device = gio::File::for_path(Path::new("/dev/input").join(&name));
+            let path = Path::new("/dev/input").join(&name);
+            let device = gio::File::for_path(&path);
             let (open, count) = (open.clone(), count.clone());
             let (press, connected) = (press.clone(), connected.clone());
             glib::spawn_future_local(async move {
@@ -153,6 +218,9 @@ pub fn watch(press: impl Fn(Button) + 'static, connected: impl Fn(bool) + 'stati
                 if let Ok(events) = device.read_future(now).await {
                     count.set(count.get() + 1);
                     connected(true);
+                    pad.range = gio::spawn_blocking(move || range(&path))
+                        .await
+                        .unwrap_or(None);
                     // Unplugging it ends this with an error.
                     while let Ok(events) = events.read_bytes_future(EVENT * 32, now).await
                         && !events.is_empty()
@@ -163,11 +231,11 @@ pub fn watch(press: impl Fn(Button) + 'static, connected: impl Fn(bool) + 'stati
                             if let Some(pressed) = pad.press(half(16), half(18), value)
                                 && (pressed == Button::Released || on_screen())
                             {
-                                press(pressed);
+                                press(pressed, is_stick(half(16), half(18)));
                             }
                         }
                     }
-                    press(Button::Released);
+                    press(Button::Released, false);
                     count.set(count.get() - 1);
                     connected(count.get() > 0);
                 }
@@ -216,10 +284,11 @@ mod tests {
             (KEY, 0x13b, 1),
             (KEY, A, 1),
             (KEY, A, 0),
-            // The sticks and B do nothing.
+            (KEY, 0x131, 1),
+            // Pressing a stick does nothing, nor does moving one without knowing how far it goes.
             (AXIS, 0, 30000),
             (AXIS, 4, -30000),
-            (KEY, 0x131, 1),
+            (KEY, 0x13d, 1),
         ];
         let expected = [
             Up,
@@ -238,6 +307,7 @@ mod tests {
             Menu,
             Button::A,
             Released,
+            Button::B,
         ];
         assert_eq!(pressed(pad, &events), expected);
     }
@@ -247,6 +317,29 @@ mod tests {
         let pad = || Pad::new(XBOX.0, XBOX.1, "045e").unwrap();
         let pull = [20, 90, 130, 255, 110, 90, 130, 30, 0, 140].map(|v| (AXIS, 2, v));
         assert_eq!(pressed(pad(), &pull), [Lt, Released, Lt]);
+    }
+
+    #[test]
+    fn the_stick_is_a_pad() {
+        let moves = [
+            (0, 12000),  // not far enough
+            (0, 30000),  // right
+            (1, 31000),  // and a bit more down, but still right
+            (0, 20000),  // shaking
+            (0, 3000),   // now only down
+            (1, 0),      // let go
+            (1, -32768), // up
+            (1, 100),
+        ];
+        let expected = [Right, Down, Released, Up, Released];
+        // Xbox controllers, the same over Bluetooth, and Sony's.
+        for (low, high) in [(-32768, 32767), (0, 65535), (0, 255)] {
+            let mut pad = Pad::new(XBOX.0, XBOX.1, "045e").unwrap();
+            pad.range = Some([(low, high); 2]);
+            let scaled = |v: i32| f64::from(v + 32768) / 65535.0 * f64::from(high - low);
+            let moves = moves.map(|(axis, v)| (AXIS, axis, low + scaled(v) as i32));
+            assert_eq!(pressed(pad, &moves), expected, "{low} to {high}");
+        }
     }
 
     #[test]

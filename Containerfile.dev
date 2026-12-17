@@ -2,7 +2,7 @@
 FROM registry.fedoraproject.org/fedora:45
 RUN dnf -y install --setopt=install_weak_deps=False \
         cargo clippy rustfmt gcc gtk4-devel libadwaita-devel \
-        greetd cage wlr-randr dbus-daemon python3-gobject adwaita-icon-theme wtype && \
+        greetd cage wlr-randr swayidle dbus-daemon python3-gobject adwaita-icon-theme wtype && \
     dnf clean all
 # For bench.sh: what GTK starts in the real image, unless it's told not to.
 RUN dnf -y install --setopt=install_weak_deps=False \

@@ -183,6 +183,30 @@ button.choice {
   font-size: 22pt;
 }
 
+.medium .keyboard {
+  font-size: 28pt;
+}
+
+.medium .keyboard.pin {
+  font-size: 36pt;
+}
+
+.medium button.key.dark {
+  font-size: 20pt;
+}
+
+.large .keyboard {
+  font-size: 50pt;
+}
+
+.large .keyboard.pin {
+  font-size: 64pt;
+}
+
+.large button.key.dark {
+  font-size: 36pt;
+}
+
 /* Only the face of a key is drawn. The finger can land anywhere in its cell. */
 button.key {
   min-width: 0;
@@ -211,6 +235,15 @@ button.key > :not(popover) {
 /* Room for the picture after the name. */
 .gamepad button.view {
   padding-right: 32px;
+}
+
+/* The other one shows it instead of its own, or both wouldn't fit next to the arrow on a 7-inch screen. */
+.gamepad .badged > button image {
+  opacity: 0;
+}
+
+.badged > button:not(.view) ~ .badge {
+  margin-right: 16px;
 }
 
 .badge.letters {

@@ -74,6 +74,19 @@ fn cage_gets_the_keyboard_layout() {
             Some(xorg("us,de")),
             "us,de//,nodeadkeys/",
         ),
+        // Cage would do without a keyboard if one of these didn't exist.
+        (Some("XKBLAYOUT=zz\nXKBMODEL=abnt2"), None, "///"),
+        (
+            Some("XKBLAYOUT=zz"),
+            Some(xorg("us,de")),
+            "us,de//,nodeadkeys/",
+        ),
+        (Some("XKBLAYOUT=us,br\nXKBVARIANT=,nothing"), None, "///"),
+        (
+            Some("XKBLAYOUT=us\nXKBVARIANT=alt-intl"),
+            None,
+            "us//alt-intl/",
+        ),
         // Damaged files change nothing, and nothing in them runs.
         (
             Some("XKBLAYOUT=$(echo us)\nXKBMODEL=a b\nif ((\n\""),

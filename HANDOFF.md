@@ -56,9 +56,9 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    Hyprland is the default. The list is in the top left and shows each desktop's logo. Session files
    don't name one, so the logos are built in, chosen by `DesktopNames`. Others get a plain screen icon.
 4. **Touch keyboard:** opens by itself if there's a touchscreen, or when a finger touches the password
-   box. A button in the bottom right opens and closes it, and rides on top of it. That's the only way to
-   close it, so the button must never be covered. Nothing else moves when it opens. The keys are laid out
-   as on a phone, reach every printable ASCII character and are big enough for a 7-inch 1080p screen.
+   box. A button in the bottom right opens and closes it, and rides on top of it. Without a controller, that's
+   the only way to close it, so the button must never be covered. Nothing else moves when it opens. The keys
+   are laid out as on a phone, reach every printable ASCII character and are big enough for a 7-inch 1080p screen.
    Holding a letter shows its accents, and sliding sideways picks one. Pressing shift twice locks it, and
    holding backspace repeats. The PIN button next to the keyboard button switches to a pad with only
    numbers, until it's pressed again or the greeter ends. A game controller can type on both. See
@@ -77,6 +77,7 @@ touchscreens to 27-inch 4K monitors, all 16:9.
    1080p screen to a 27-inch 4K monitor.
 9. **Clock:** the time, large, in the top center, with the date below it. 24 hours, in the system's
    time zone.
+10. **Screen off:** after two minutes without anyone there. See "Turning the screen off".
 
 ### Should have
 
@@ -90,7 +91,6 @@ touchscreens to 27-inch 4K monitors, all 16:9.
 ### Second version
 
 - Fingerprint login (see below).
-- Moving around with a game controller.
 
 ### Left out on purpose
 
@@ -116,8 +116,9 @@ Themes, wallpaper syncing, plugins, X11 sessions, remote login and automatic log
   2023 ROG Ally shouldn't need it, but some other handhelds do.
 - Scroll the carousel only once it has a size. Before that it sometimes stops at the first user and
   reports them as chosen, about 1 start in 8 (checked).
-- The keyboard is 200 pixels high, or 248 on a window at least 700 high. On the 7-inch screen a letter
-  is about 15 by 8 mm.
+- The keyboard and the PIN pad are as wide as the screen and 37% of its height, so the keys keep their
+  shape: 200 pixels on the 7-inch screen, where a letter is about 15 by 8 mm, and 400 on a 1080p one at
+  scale 1. The text has three sizes, in `src/style.css`.
 - Don't use `adw::Breakpoint` for the layout. It drops the focus when it applies (checked).
 - A `GtkButton` also acts when the finger lifts, so keys have their own gesture and leave `clicked`
   alone. With both, every key types twice (checked).
@@ -131,8 +132,12 @@ Touch works in a VM with a pretend touchscreen: typing with two overlapping fing
 
 ## Game controllers
 
-Both the keyboard and the PIN pad work with a controller. While one is connected, the keys show their
-buttons. Menu switches between the two.
+Everything works with a controller alone. While the keyboard is closed, the D-pad or the left stick moves
+around the page by the same rows as Alt with the arrow keys, A presses what has the focus, and B closes
+the session list or the power menu. On the password, A opens the keyboard. So does Menu from anywhere.
+
+The keyboard and the PIN pad have their own buttons, which the keys show while a controller is connected.
+Menu switches between the two, and B closes them.
 
 On the letters, the D-pad moves a white frame over the keys and A presses the one inside. Holding the D-pad
 keeps moving, and the edges lead to the other side. These work from anywhere:
@@ -151,26 +156,45 @@ Pressing LT twice locks shift. The PIN pad has the same buttons for the digits a
 | 5, 6 | LT, RT | Backspace | View |
 | 7, 8 | LB, RB | Enter | A |
 
-- If the keyboard is closed, the first button only opens the PIN pad, so nobody needs to touch the screen.
+- The first time, a controller opens the PIN pad, which has a button for every key. On a touchscreen the
+  letters are already open.
+- The left stick works like the D-pad, except on the PIN pad, where every direction is a digit. It has to go
+  far to count, and the kernel says how far it can go, because every controller differs.
 - On the PIN pad, a key doesn't light up when its button is pressed, or someone watching could read the
   number. On the letters the frame can't be hidden. Enter moves it back to the g, so it doesn't stay on the
   last letter.
-- Not built: accents, which need a finger, and moving with the stick.
+- Not built: accents, which need a finger.
 - Cage doesn't pass controllers on, so `src/gamepad.rs` reads them from the kernel, in `/dev/input`. systemd
   lets the user of the active screen do that. No right or package was added.
 - It looks for new ones every 2 seconds. SELinux doesn't let the greeter watch that folder (checked in a VM).
 - The kernel keeps sending after a switch to a text login, so the greeter ignores buttons then.
-- Moving around the page with a controller belongs to the second version.
+
+## Turning the screen off
+
+- After two minutes without a touch, a key, the mouse or a controller, `wlr-randr` turns the screen off. Any
+  of them turns it on again, and does nothing else: nobody could see what they pressed.
+- What's typed stays, as everywhere else. The session list and the power menu close.
+- If it doesn't turn on, the next key or touch tries again. The greeter looks at whether there's a screen, not
+  at what it asked for last, so it can't keep ignoring keys while one is on.
+- Without a screen Cage doesn't tell the window about the mouse (checked in a VM), only its own idle
+  detection. `swayidle` listens to that. That's why it's a dependency: 42 KB, and it needs nothing that isn't
+  in the image. It only runs while the screen is off.
+- GTK makes up mouse movements after drawing, for example when the clock changes. They have no time, and don't
+  count.
+- During a text login the greeter leaves the screen alone.
+- The device doesn't go to sleep by itself. The power menu does that.
 
 ## Keyboard layout
 
 - Cage only knows US, unless the `XKB_DEFAULT_*` variables say otherwise. A right password would then come
   out wrong on a Brazilian or German keyboard. So `data/adamite-greeter-session` sets them first.
 - It reads `/etc/vconsole.conf`, where `localectl` saves the layout, or else
-  `/etc/X11/xorg.conf.d/00-keyboard.conf`, where the installer does. `localectl` without a file, or a console
-  keymap without an X one, means US. Only plain names are taken, and nothing in the files runs.
+  `/etc/X11/xorg.conf.d/00-keyboard.conf`, where the installer does (checked). Without either it's US. Only
+  plain names are taken, and nothing in the files runs.
+- A layout that doesn't exist counts as none. With one, Cage ignores the keyboard, even Ctrl+Alt+F2 (checked
+  in a VM).
 - With several layouts the first one counts, and the shortcut saved with them switches.
-- It takes about 2 ms for each file.
+- All this takes about 4 ms.
 - The touch keyboard and controllers type characters, not keys, so neither the layout nor Caps Lock
   changes them.
 - Cage doesn't say when a keyboard is unplugged. If Caps Lock was on, its label stays until the next key.
@@ -270,7 +294,7 @@ podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w \
 
 To install: `target/release/adamite-greeter`, `data/adamite-greeter-session` and `data/adamite-greeter-screen`
 go in `/usr/bin`, and `data/adamite-greeter.conf` in `/usr/lib/tmpfiles.d`. They need `greetd`, `cage`,
-`wlr-randr` and `awk`.
+`wlr-randr`, `swayidle` and `awk`.
 
 The license is AGPL 3.0 only, in `LICENSE`. Two parts keep their own: `src/adwaita.css` (LGPL 2.1 or later,
 from libadwaita) and the logos in `data/desktops/`.
