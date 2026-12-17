@@ -7,12 +7,12 @@ use std::rc::Rc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use adamite_keyboard::gamepad::{self, Button};
+use adamite_keyboard::keyboard::{self, GAMEPAD, LETTERS_VIEW, PIN_VIEW, Press};
 use adw::prelude::*;
 use gtk::{DirectionType, gdk, gio, glib, pango};
 
-use crate::gamepad::{self, Button};
 use crate::greetd::{Client, Error, Reply};
-use crate::keyboard::{self, GAMEPAD, LETTERS_VIEW, PIN_VIEW, Press};
 use crate::sessions::{self, Session};
 use crate::state::State;
 use crate::status;
@@ -552,7 +552,7 @@ pub fn open(start: Start) {
                 }
             );
             // The first picture doesn't wait for this.
-            glib::idle_add_local_once(move || gamepad::watch(press, connected));
+            glib::idle_add_local_once(move || gamepad::watch(false, press, connected));
             keys.add_css_class("keys");
             keys.set_height_request(room.height_request());
             ui.keys.set_child(Some(&keys));
@@ -571,16 +571,14 @@ pub fn open(start: Start) {
         #[strong(rename_to = keys)]
         ui.keys,
         move |height| {
-            // It's as wide as the screen, so this keeps the shape of its keys: four rows of 48 pixels, and a
-            // margin, on a 7-inch screen.
-            let keyboard = height * 200 / 540;
-            room.set_height_request(keyboard);
+            let keys_height = keyboard::height(height);
+            room.set_height_request(keys_height);
             for revealer in [&keys, &lift] {
                 if let Some(child) = revealer.child() {
-                    child.set_height_request(keyboard);
+                    child.set_height_request(keys_height);
                 }
             }
-            let (picture, time) = match height - keyboard {
+            let (picture, time) = match height - keys_height {
                 ..500 => (72, "small"),
                 500..600 => (128, "medium"),
                 600..1000 => (160, "medium"),
@@ -590,11 +588,7 @@ pub fn open(start: Start) {
                 resize_avatar(avatar, picture);
             }
             clock.set_css_classes(&["clock", "numeric", time]);
-            keys.set_css_classes(match height {
-                ..700 => &[],
-                700..1800 => &["medium"],
-                _ => &["large"],
-            });
+            keys.set_css_classes(keyboard::size(height));
         }
     );
     // Cage makes the window as large as the screen. Knowing it now spares the first frame a new layout.

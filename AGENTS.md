@@ -39,7 +39,8 @@ The same window has to work on every screen size in this range, always 16:9. The
 - Build the "Must have" list in HANDOFF.md first. Fingerprint login belongs to the second version.
 - Don't add themes, wallpaper syncing, plugins, X11 sessions, remote login or automatic login.
 - No Qt. No new dependency, crates included, without a reason written in HANDOFF.md.
-- The touch keyboard is built in (`src/keyboard.rs`). Don't add Stevia, `ibus` or Maliit.
+- The touch keyboard is built in, from our own library adamite-keyboard. Don't add Stevia, `ibus` or Maliit, and
+  don't run that library's program here.
 
 ## Cage and the touch keyboard
 
@@ -47,7 +48,7 @@ The same window has to work on every screen size in this range, always 16:9. The
   The greeter always keeps its room free.
 - Keys act when pressed, not when released, and have no gaps between them. Fast typing depends on it.
   Only choosing an accent waits for the release, and then it replaces the letter already typed.
-- The keyboard must reach every printable ASCII character. A test checks this.
+- The keyboard must reach every printable ASCII character. A test in adamite-keyboard checks this.
 - No control outside the password box may take the focus when pressed (`set_focus_on_click(false)`), or
   typing on a physical keyboard afterwards would do nothing.
 - `data/adamite-greeter-session` starts Cage. It has to be with `-m last`, or the window is stretched across

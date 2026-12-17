@@ -1,6 +1,4 @@
-mod gamepad;
 mod greetd;
-mod keyboard;
 mod sessions;
 mod state;
 mod status;
@@ -38,6 +36,10 @@ fn main() {
         (
             include_str!("adwaita.css"),
             gtk::STYLE_PROVIDER_PRIORITY_THEME,
+        ),
+        (
+            adamite_keyboard::keyboard::STYLE,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         ),
         (
             include_str!("style.css"),

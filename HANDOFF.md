@@ -34,11 +34,14 @@ touchscreens to 27-inch 4K monitors, all 16:9.
   image doesn't have). phoc did this job while Stevia was the touch keyboard, which needed it. Cage
   doesn't pick a scale, so a small launcher script does, with `wlr-randr`. The image has that already.
 - **No Qt.** Adamite's experimental image fails to build if a Qt package gets in.
-- **The touch keyboard is part of the greeter**, in `src/keyboard.rs`. It replaced Stevia, which needed
+- **The touch keyboard is part of the greeter's process.** The code is in our own library,
+  [adamite-keyboard](https://github.com/lutvzn/adamite-keyboard), with the code that reads controllers, because the
+  installer and the desktops use it too. `Cargo.toml` names the version. It replaced Stevia, which needed
   2 seconds to settle at startup, didn't open when it saw a physical keyboard, and is a separate program
   that sees the password. `ibus` isn't needed.
-- **No dependencies beyond these** without a reason written down here. The only other crate is
-  `serde_json`, because greetd's messages are JSON. The state file uses it too.
+- **No dependencies beyond these** without a reason written down here. The only other crates are
+  `serde_json`, because greetd's messages are JSON (the state file uses it too), and `adamite-keyboard`. That
+  brings `glib-unix`, which waits for a controller, and nothing else.
 
 ## First version
 
@@ -164,7 +167,7 @@ Pressing LT twice locks shift. The PIN pad has the same buttons for the digits a
   number. On the letters the frame can't be hidden. Enter moves it back to the g, so it doesn't stay on the
   last letter.
 - Not built: accents, which need a finger.
-- Cage doesn't pass controllers on, so `src/gamepad.rs` reads them from the kernel, in `/dev/input`. systemd
+- Cage doesn't pass controllers on, so `gamepad.rs` in adamite-keyboard reads them from the kernel, in `/dev/input`. systemd
   lets the user of the active screen do that. No right or package was added.
 - It looks for new ones every 2 seconds. SELinux doesn't let the greeter watch that folder (checked in a VM).
 - The kernel keeps sending after a switch to a text login, so the greeter ignores buttons then.
@@ -302,8 +305,6 @@ from libadwaita) and the logos in `data/desktops/`.
 | File | Job |
 |---|---|
 | `src/ui.rs` | The window, and the conversation with greetd |
-| `src/keyboard.rs` | The touch keyboard |
-| `src/gamepad.rs` | Reads game controllers for the touch keyboard |
 | `src/status.rs` | The battery and network icons |
 | `src/greetd.rs` | greetd's protocol |
 | `src/sessions.rs`, `src/users.rs` | What can be chosen |
